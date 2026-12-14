@@ -7,7 +7,7 @@ use crate::{
         Candidate, OrderedF64, Span,
         word_lattice::{Edge, Lattice},
     },
-    dictionary::CompositeEntry,
+    dictionary::{CompositeEntry, WordId},
     lm::static_lm::StaticLm,
     user::UserHistory,
 };
@@ -106,10 +106,10 @@ impl Decoder {
         let mut ranked = Vec::with_capacity(prevs.len() * candidates.len());
         for cand in &candidates {
             for prev in &prevs {
-                let cost = self.cost_fun(ctx, &prev.to_candidate(span), &cand.to_candidate(span));
+                let cost = self.rank_cost(ctx, &prev.to_candidate(span), &cand.to_candidate(span));
                 ranked.push((OrderedF64(cost), cand));
             }
-            let cost = self.cost_fun(ctx, &Candidate::beginning(), &cand.to_candidate(span));
+            let cost = self.rank_cost(ctx, &Candidate::beginning(), &cand.to_candidate(span));
             ranked.push((OrderedF64(cost), cand));
         }
         let mut seen = BTreeSet::new();
@@ -127,9 +127,28 @@ impl Decoder {
             .map(|(_, w)| w.clone())
             .collect()
     }
+    /// 斷詞搜尋用的成本。exact 更正加分跟路徑有關，改由 [`find_k_paths`] 計算。
     fn cost_fun(&self, ctx: DecoderCtx<'_>, w1: &Candidate, w2: &Candidate) -> f64 {
+        let cost = self.lm_cost(ctx, w1, w2);
+        cost - self.manual_boost(w2) - global_bonus(w2, cost)
+    }
+    /// 選字清單排序用的成本。
+    ///
+    /// 只決定同一段音節的候選順序、不影響斷詞，所以沿用寬鬆的比對：
+    /// 左鄰或右鄰對上任何一筆更正紀錄就加分。
+    fn rank_cost(&self, ctx: DecoderCtx<'_>, w1: &Candidate, w2: &Candidate) -> f64 {
+        let cost = self.lm_cost(ctx, w1, w2);
+        let bonus = if w2.corr.has_left(w1.wid) || w1.corr.has_right(w2.wid) {
+            EXACT_BONUS.max(cost)
+        } else {
+            global_bonus(w2, cost)
+        };
+        cost - self.manual_boost(w2) - bonus
+    }
+    /// 語言模型與使用者歷史內插後的成本（-log10 機率）。
+    fn lm_cost(&self, ctx: DecoderCtx<'_>, w1: &Candidate, w2: &Candidate) -> f64 {
         let (wid1, wid2) = (w1.wid, w2.wid);
-        let (hist_prob, user_pref) = (w2.hist_prob, w2.user_pref);
+        let hist_prob = w2.hist_prob;
         // Linear interpolation base unigram and history unigram
         let p_uni = log10_sum_exp(
             LOG10_LAMBDA_BASE_UNIGRAM + self.lm.unigram(wid2),
@@ -143,30 +162,57 @@ impl Decoder {
         let bigram_weight = self.lambda.log10();
         let unigram_weight = (1.0 - self.lambda).log10();
         let mixed = log10_sum_exp(bigram_weight + p_bi, unigram_weight + p_uni);
-        let cost = -mixed;
+        -mixed
+    }
+    /// 使用者字典偏好帶來的成本調整量。
+    fn manual_boost(&self, w2: &Candidate) -> f64 {
         // If there is any user pref and >= 0, shift it by base, otherwise keep 0
-        let raw_user_pref = match user_pref {
+        let raw_user_pref = match w2.user_pref {
             Some(raw) if raw >= 0 => raw + 20,
             Some(raw) => raw,
             None => 0,
         };
         let manual_gain = raw_user_pref as f64 / 100.0;
-        let corr_bonus = correction_bonus(w1, w2, cost);
-        cost - MANUAL_BOOST_FACTOR * manual_gain - corr_bonus
+        MANUAL_BOOST_FACTOR * manual_gain
     }
 }
 
 #[inline]
-fn correction_bonus(w1: &Candidate, w2: &Candidate, cost: f64) -> f64 {
-    if w2.corr.lefts.contains(&w1.wid) {
-        EXACT_BONUS.max(cost)
-    } else if w1.corr.rights.contains(&w2.wid) {
-        EXACT_BONUS.max(cost)
-    } else if w2.corr.global {
+fn global_bonus(w2: &Candidate, cost: f64) -> f64 {
+    if w2.corr.global {
         GLOBAL_BONUS.max(cost)
     } else {
         0.0
     }
+}
+
+/// 路徑上 `prev_prev → prev → next` 跟 `prev` 的某筆更正紀錄完全相同時的加分。
+///
+/// 左右鄰詞都要對上才算，避免單字更正在不同語境下切斷詞組。對上時，
+/// 進入 `prev` 的邊（成本 `in_cost`）與離開 `prev` 的邊（成本 `out_cost`）
+/// 都壓到 0 以下，維持舊版完全對上時的加分量。
+#[inline]
+fn exact_bonus(
+    prev_prev: WordId,
+    prev: &Candidate,
+    next: WordId,
+    in_cost: f64,
+    out_cost: f64,
+) -> f64 {
+    if prev.corr.matches(prev_prev, next) {
+        EXACT_BONUS.max(in_cost) + EXACT_BONUS.max(out_cost)
+    } else {
+        0.0
+    }
+}
+
+/// 取得 trail `tid` 所在詞的前一個詞；`tid` 是句首本身時沒有前一個詞。
+#[inline]
+fn word_before(trails: &[(usize, &Edge)], tid: usize) -> Option<WordId> {
+    if tid == 0 {
+        return None;
+    }
+    trails.get(trails[tid].0).map(|(_, edge)| edge.cand.wid)
 }
 
 const MANUAL_BOOST_FACTOR: f64 = 5.0;
@@ -188,9 +234,14 @@ fn log10_sum_exp(a: f64, b: f64) -> f64 {
 struct KEntry {
     cost: f64,
     tid: usize,
+    /// 進入這個詞那條邊的成本，供 exact 更正加分使用。
+    in_cost: f64,
 }
 
 /// k-best Viterbi over the state space `(position, last surface)`.
+///
+/// exact 更正加分取決於前一個詞，不只是狀態中的最後一個詞，所以逐個 entry
+/// 計算。每個狀態只保留 `k` 個 entry，在這個加分下結果是近似最佳解。
 ///
 /// R. Schwartz and Y. . -L. Chow, "The N-best algorithms: an efficient
 /// and exact procedure for finding the N most likely sentence
@@ -211,7 +262,11 @@ where
 
     let beg = Edge::beginning();
     trails.push((0, &beg));
-    layers[0].push((Candidate::beginning(), vec![KEntry { cost: 0.0, tid: 0 }]));
+    layers[0].push((Candidate::beginning(), vec![KEntry {
+            cost: 0.0,
+            tid: 0,
+            in_cost: 0.0,
+        }]));
 
     for p in 0..len {
         let layer = std::mem::take(&mut layers[p]);
@@ -220,15 +275,38 @@ where
                 let cost = cost_fn(&prev, &e.cand);
                 let keep_list = get_keep_list(&mut layers[e.end as usize], &e.cand);
                 for ent in &entries {
-                    insert_keep_k(keep_list, ent.cost + cost, ent.tid, e, &mut trails, keep);
+                    let bonus = word_before(&trails, ent.tid).map_or(0.0, |pp| {
+                        exact_bonus(pp, &prev, e.cand.wid, ent.in_cost, cost)
+                    });
+                    insert_keep_k(
+                        keep_list,
+                        ent.cost + cost - bonus,
+                        cost,
+                        ent.tid,
+                        e,
+                        &mut trails,
+                        keep,
+                    );
                 }
             }
         }
     }
 
+    // 句尾：最後一個詞的右鄰詞是 <EOS>
     let mut finals: Vec<KEntry> = layers[len]
         .iter()
-        .flat_map(|(_, es)| es.iter().copied())
+        .flat_map(|(last, es)| {
+            let trails = &trails;
+            es.iter().map(move |ent| {
+                // 句尾沒有離開的邊，離開成本以 0 計
+                let bonus = word_before(trails, ent.tid)
+                    .map_or(0.0, |pp| exact_bonus(pp, last, WordId::EOS, ent.in_cost, 0.0));
+                KEntry {
+                    cost: ent.cost - bonus,
+                    ..*ent
+                }
+            })
+        })
         .collect();
     finals.sort_by_key(|e| OrderedF64(e.cost));
     finals
@@ -257,6 +335,7 @@ fn get_keep_list<'a>(
 fn insert_keep_k<'e>(
     keep_list: &mut Vec<KEntry>,
     cost: f64,
+    in_cost: f64,
     parent_tid: usize,
     e: &'e Edge,
     trails: &mut Vec<(usize, &'e Edge)>,
@@ -274,7 +353,7 @@ fn insert_keep_k<'e>(
     }
     let tid = trails.len();
     trails.push((parent_tid, e));
-    keep_list.insert(pos, KEntry { cost, tid });
+    keep_list.insert(pos, KEntry { cost, tid, in_cost });
     keep_list.truncate(keep);
 }
 
@@ -310,6 +389,83 @@ mod test {
             user_pref: None,
             src: Span::default(),
         }
+    }
+
+    #[test]
+    fn rank_keeps_left_context_preference() {
+        use crate::{
+            conversion::{Decoder, DecoderCtx},
+            dictionary::CompositeEntry,
+            lm::StaticLm,
+            user::UserHistory,
+        };
+        use std::collections::BTreeSet;
+
+        let (kan, yi, yi2, zai) = (WordId(1), WordId(2), WordId(3), WordId(4));
+        let entry = |wid, corr| CompositeEntry {
+            wid,
+            hist_prob: f64::NEG_INFINITY,
+            corr,
+            user_pref: None,
+        };
+        let marked = CorrectionMarks {
+            contexts: BTreeSet::from([(kan, zai)]),
+            global: false,
+        };
+        let decoder = Decoder {
+            lm: StaticLm::new(),
+            lambda: Decoder::LAMBDA,
+        };
+        let hist = UserHistory::new();
+        // 選字清單只看左鄰：前一個詞是「看」時，曾在「看」後面被選過的字要排第一
+        let ranked = decoder.rank(
+            DecoderCtx { hist: &hist },
+            vec![entry(kan, CorrectionMarks::default())],
+            vec![
+                entry(yi, CorrectionMarks::default()),
+                entry(yi2, marked),
+            ],
+        );
+        assert_eq!(yi2, ranked[0].wid);
+    }
+
+    #[test]
+    fn rank_keeps_right_context_preference() {
+        use crate::{
+            conversion::{Decoder, DecoderCtx},
+            dictionary::CompositeEntry,
+            lm::StaticLm,
+            user::UserHistory,
+        };
+        use std::collections::BTreeSet;
+
+        let (kan, yi, xia, xia2) = (WordId(1), WordId(2), WordId(3), WordId(4));
+        let entry = |wid, corr| CompositeEntry {
+            wid,
+            hist_prob: f64::NEG_INFINITY,
+            corr,
+            user_pref: None,
+        };
+        // 前一段的「一」曾在 (看, 一, 夏) 語境被選過
+        let prev_marked = CorrectionMarks {
+            contexts: BTreeSet::from([(kan, xia2)]),
+            global: false,
+        };
+        let decoder = Decoder {
+            lm: StaticLm::new(),
+            lambda: Decoder::LAMBDA,
+        };
+        let hist = UserHistory::new();
+        let ranked = decoder.rank(
+            DecoderCtx { hist: &hist },
+            vec![entry(yi, prev_marked)],
+            vec![
+                entry(xia, CorrectionMarks::default()),
+                entry(xia2, CorrectionMarks::default()),
+            ],
+        );
+        // 前一個詞的右鄰紀錄是「夏」，選字清單要把它排第一
+        assert_eq!(xia2, ranked[0].wid);
     }
 
     fn simple_cost(_c1: &Candidate, _c2: &Candidate) -> f64 {

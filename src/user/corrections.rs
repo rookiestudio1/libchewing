@@ -39,14 +39,26 @@ impl CorrectionRecord {
 /// Per-candidate scoring input.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CorrectionMarks {
-    pub lefts: BTreeSet<WordId>,
-    pub rights: BTreeSet<WordId>,
+    /// 記錄過的 `(左鄰詞, 右鄰詞)` 組合，成對保存才能做完整的 exact 比對。
+    pub contexts: BTreeSet<(WordId, WordId)>,
     pub global: bool,
 }
 
 impl CorrectionMarks {
     pub fn is_empty(&self) -> bool {
-        !self.global && self.lefts.is_empty() && self.rights.is_empty()
+        !self.global && self.contexts.is_empty()
+    }
+    /// 左右鄰詞是否與同一筆更正紀錄完全相同。
+    pub fn matches(&self, left: WordId, right: WordId) -> bool {
+        self.contexts.contains(&(left, right))
+    }
+    /// 是否有任何一筆更正紀錄的左鄰詞是 `left`。
+    pub fn has_left(&self, left: WordId) -> bool {
+        self.contexts.iter().any(|&(l, _)| l == left)
+    }
+    /// 是否有任何一筆更正紀錄的右鄰詞是 `right`。
+    pub fn has_right(&self, right: WordId) -> bool {
+        self.contexts.iter().any(|&(_, r)| r == right)
     }
 }
 
@@ -195,8 +207,7 @@ impl Corrections {
         } else {
             corrections.push(NodeCorrection {
                 wid,
-                lefts: BTreeSet::from([left]),
-                rights: BTreeSet::from([right]),
+                contexts: BTreeSet::from([(left, right)]),
                 seq,
             });
         }
@@ -206,15 +217,13 @@ impl Corrections {
     ///
     /// `rec` must already be absent from [`Self::records`].
     fn index_remove(&mut self, rec: &CorrectionRecord) {
-        let mut left_used = false;
-        let mut right_used = false;
+        let mut context_used = false;
         let mut latest: Option<u64> = None;
         for other in &self.records {
             if other.wid != rec.wid || other.syllables[..] != rec.syllables[..] {
                 continue;
             }
-            left_used |= other.left == rec.left;
-            right_used |= other.right == rec.right;
+            context_used |= other.left == rec.left && other.right == rec.right;
             latest = Some(latest.map_or(other.seq, |s| s.max(other.seq)));
         }
 
@@ -228,11 +237,8 @@ impl Corrections {
         match latest {
             Some(seq) => {
                 let corr = &mut corrections[idx];
-                if !left_used {
-                    corr.lefts.remove(&rec.left);
-                }
-                if !right_used {
-                    corr.rights.remove(&rec.right);
+                if !context_used {
+                    corr.contexts.remove(&(rec.left, rec.right));
                 }
                 corr.seq = seq;
             }
@@ -280,8 +286,7 @@ impl CorrectionView<'_> {
             return CorrectionMarks::default();
         };
         CorrectionMarks {
-            lefts: corr.lefts.clone(),
-            rights: corr.rights.clone(),
+            contexts: corr.contexts.clone(),
             global: false,
         }
     }
@@ -289,16 +294,14 @@ impl CorrectionView<'_> {
 
 #[derive(Debug, Default, Clone)]
 struct NodeCorrection {
-    lefts: BTreeSet<WordId>,
-    rights: BTreeSet<WordId>,
+    contexts: BTreeSet<(WordId, WordId)>,
     wid: WordId,
     seq: u64,
 }
 
 impl NodeCorrection {
     fn insert(&mut self, left: WordId, right: WordId) {
-        self.lefts.insert(left);
-        self.rights.insert(right);
+        self.contexts.insert((left, right));
     }
 }
 
@@ -328,8 +331,52 @@ mod tests {
         let view = corr.for_syllables(&key);
         let mark = view.marks(word);
 
-        assert!(mark.lefts.contains(&WordId::BOS));
-        assert!(!mark.lefts.contains(&o), "other left must not hit");
+        assert!(mark.matches(WordId::BOS, WordId::EOS));
+        assert!(!mark.has_left(o), "other left must not hit");
+        assert!(!mark.matches(o, WordId::EOS), "other left must not hit");
+    }
+
+    #[test]
+    fn marks_keep_context_pairs() {
+        let mut st = StringTable::new();
+        let word = st.intern("勁道");
+        let (a, b, c, d) = (st.intern("甲"), st.intern("乙"), st.intern("丙"), st.intern("丁"));
+        let key = key2();
+
+        let mut corr = Corrections::new();
+        corr.observe(a, b, &key, word);
+        corr.observe(c, d, &key, word);
+
+        let mark = corr.for_syllables(&key).marks(word);
+        // 只有實際記錄過的 (左, 右) 組合才算對上
+        assert!(mark.matches(a, b));
+        assert!(mark.matches(c, d));
+        assert!(!mark.matches(a, d), "左右鄰詞來自不同紀錄，不能混搭");
+        assert!(!mark.matches(c, b), "左右鄰詞來自不同紀錄，不能混搭");
+        assert!(mark.has_left(a));
+        assert!(mark.has_left(c));
+        assert!(!mark.has_left(b));
+        assert!(mark.has_right(d));
+        assert!(!mark.has_right(a));
+    }
+
+    #[test]
+    fn removing_a_row_drops_only_its_pair() {
+        let mut st = StringTable::new();
+        let (first, second) = (st.intern("勁道"), st.intern("勁到"));
+        let (a, b, c) = (st.intern("甲"), st.intern("乙"), st.intern("丙"));
+        let key = key2();
+
+        let mut corr = Corrections::new();
+        corr.observe(a, b, &key, first);
+        corr.observe(c, b, &key, first);
+        // 同一個 slot 改選別的詞，first 在 (甲, 乙) 的紀錄被取代
+        corr.observe(a, b, &key, second);
+
+        let mark = corr.for_syllables(&key).marks(first);
+        assert!(!mark.matches(a, b));
+        assert!(mark.matches(c, b));
+        assert!(corr.for_syllables(&key).marks(second).matches(a, b));
     }
 
     #[test]
@@ -349,7 +396,7 @@ mod tests {
         let view = corr.for_syllables(&key);
         assert!(view.marks(first).is_empty(),);
         assert!(!view.marks(second).global);
-        assert!(view.marks(second).lefts.contains(&left));
+        assert!(view.marks(second).matches(left, WordId::EOS));
     }
 
     #[test]
@@ -376,8 +423,7 @@ mod tests {
             let live = corr.for_syllables(&key).marks(wid);
             let loaded = fresh.for_syllables(&key).marks(wid);
             assert_eq!(live.global, loaded.global);
-            assert_eq!(live.lefts, loaded.lefts);
-            assert_eq!(live.rights, loaded.rights);
+            assert_eq!(live.contexts, loaded.contexts);
         }
     }
 
@@ -492,8 +538,8 @@ mod tests {
         }
 
         let view = corr.for_syllables(&key);
-        assert_eq!(view.marks(first).lefts.len(), 8,);
-        assert_eq!(view.marks(second).lefts.len(), 8);
+        assert_eq!(view.marks(first).contexts.len(), 8);
+        assert_eq!(view.marks(second).contexts.len(), 8);
         assert!(!view.marks(first).global);
         assert!(!view.marks(second).global);
     }

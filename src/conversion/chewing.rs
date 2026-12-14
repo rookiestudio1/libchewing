@@ -108,11 +108,11 @@ mod tests {
             ChewingEngine, Composition, ConversionEngine, ConvertCtx, Decoder, Gap, Interval,
             LatticeBuilder, Selection, SelectionKind, Span, Symbol, rule::RuleFilter,
         },
-        dictionary::{CompositeDict, LookupStrategy, StringTable},
+        dictionary::{CompositeDict, LookupStrategy, StringTable, WordId},
         lm::{StaticDict, StaticLm},
         syl,
         user::{UserDict, UserHistory},
-        zhuyin::Bopomofo::*,
+        zhuyin::{Bopomofo::*, Syllable},
     };
 
     fn test_dictionary(st: &mut StringTable) -> CompositeDict {
@@ -541,6 +541,151 @@ mod tests {
                 .cycle()
                 .nth(2)
                 .map(|p| p.intervals)
+        );
+    }
+
+    /// 更正紀錄測試用字典：一／依（ㄧ）、一下、下／夏（ㄒㄧㄚˋ）、載、看。
+    /// 依、夏降低偏好，讓沒有更正紀錄時一定是「一」、「下」勝出。
+    fn correction_dictionary(st: &mut StringTable, hist: UserHistory) -> CompositeDict {
+        let mut user_dict = UserDict::new();
+        user_dict.insert(&[syl![I]], st.intern("一"));
+        user_dict.insert_with_pref(&[syl![I]], st.intern("依"), -50);
+        user_dict.insert(&[syl![I], syl![X, I, A, TONE4]], st.intern("一下"));
+        user_dict.insert(&[syl![X, I, A, TONE4]], st.intern("下"));
+        user_dict.insert_with_pref(&[syl![X, I, A, TONE4]], st.intern("夏"), -50);
+        user_dict.insert(&[syl![Z, AI, TONE3]], st.intern("載"));
+        user_dict.insert(&[syl![K, AN, TONE4]], st.intern("看"));
+        user_dict.insert(&[syl![Z, TONE5]], st.intern("子"));
+        user_dict.insert(
+            &[syl![K, AN, TONE4], syl![I], syl![X, I, A, TONE4], syl![Z, TONE5]],
+            st.intern("看一下子"),
+        );
+        CompositeDict::new(StaticDict::new(), hist, user_dict)
+    }
+
+    /// 以指定的更正紀錄 `(左, 音節, 詞, 右)` 轉換 `input`，回傳第一名的各段文字。
+    fn convert_with_corrections(
+        corrections: &[(&str, &[Syllable], &str, &str)],
+        input: &[Syllable],
+    ) -> Vec<String> {
+        let mut st = StringTable::new();
+        let mut hist = UserHistory::new();
+        for &(left, syllables, word, right) in corrections {
+            let wid_of = |st: &mut StringTable, w: &str| match w {
+                "<BOS>" => WordId::BOS,
+                "<EOS>" => WordId::EOS,
+                _ => st.intern(w),
+            };
+            let (l, w, r) = (wid_of(&mut st, left), st.intern(word), wid_of(&mut st, right));
+            hist.observe_correction(l, r, syllables, w);
+        }
+        let dict = correction_dictionary(&mut st, hist);
+        let engine = ChewingEngine {
+            word_lattice_builder: LatticeBuilder {
+                strategy: LookupStrategy::Standard,
+            },
+            decoder: Decoder {
+                lm: StaticLm::new(),
+                lambda: Decoder::LAMBDA,
+            },
+            rule_filter: RuleFilter::new(),
+        };
+        let mut composition = Composition::new();
+        for &syl in input {
+            composition.push(Symbol::from(syl));
+        }
+        let ctx = ConvertCtx {
+            dict: &dict,
+            string_table: &st,
+        };
+        engine.convert(ctx, &composition)[0]
+            .intervals
+            .iter()
+            .map(|it| it.text.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn no_correction_prefers_phrase() {
+        assert_eq!(
+            vec!["一下"],
+            convert_with_corrections(&[], &[syl![I], syl![X, I, A, TONE4]])
+        );
+    }
+
+    #[test]
+    fn bos_correction_does_not_split_phrase() {
+        // 曾在句首打「一載」時手動選了「一」，不該影響句首的「一下」
+        assert_eq!(
+            vec!["一下"],
+            convert_with_corrections(
+                &[("<BOS>", &[syl![I]], "一", "載")],
+                &[syl![I], syl![X, I, A, TONE4]]
+            )
+        );
+    }
+
+    #[test]
+    fn left_context_correction_does_not_split_phrase() {
+        // 曾在「看一載」選了「一」，不該影響「看一下」
+        assert_eq!(
+            vec!["看", "一下"],
+            convert_with_corrections(
+                &[("看", &[syl![I]], "一", "載")],
+                &[syl![K, AN, TONE4], syl![I], syl![X, I, A, TONE4]]
+            )
+        );
+    }
+
+    #[test]
+    fn exact_context_at_buffer_start_still_applies() {
+        assert_eq!(
+            vec!["一", "下"],
+            convert_with_corrections(
+                &[("<BOS>", &[syl![I]], "一", "下")],
+                &[syl![I], syl![X, I, A, TONE4]]
+            )
+        );
+    }
+
+    #[test]
+    fn exact_context_in_middle_still_applies() {
+        assert_eq!(
+            vec!["看", "一", "下"],
+            convert_with_corrections(
+                &[("看", &[syl![I]], "一", "下")],
+                &[syl![K, AN, TONE4], syl![I], syl![X, I, A, TONE4]]
+            )
+        );
+    }
+
+    #[test]
+    fn exact_context_splits_long_phrase() {
+        // 四字詞組錯了一個字，使用者改掉後，相同語境下要能重現
+        assert_eq!(
+            vec!["看", "依", "下", "子"],
+            convert_with_corrections(
+                &[("看", &[syl![I]], "依", "下")],
+                &[
+                    syl![K, AN, TONE4],
+                    syl![I],
+                    syl![X, I, A, TONE4],
+                    syl![Z, TONE5]
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn bos_eos_correction_only_for_whole_buffer() {
+        let corrections: &[(&str, &[Syllable], &str, &str)] =
+            &[("<BOS>", &[syl![I]], "依", "<EOS>")];
+        // 單獨輸入時重現使用者的選擇
+        assert_eq!(vec!["依"], convert_with_corrections(corrections, &[syl![I]]));
+        // 後面還有字時不套用
+        assert_eq!(
+            vec!["一下"],
+            convert_with_corrections(corrections, &[syl![I], syl![X, I, A, TONE4]])
         );
     }
 

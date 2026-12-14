@@ -979,26 +979,25 @@ mod tests {
             "log10prob = {}",
             log10prob
         );
-        hist.corrections_for(test)
-            .marks(test_wid)
-            .lefts
-            .contains(&WordId::BOS);
-        hist.corrections_for(test)
-            .marks(test_wid)
-            .rights
-            .contains(&WordId::EOS);
-        hist.corrections_for(program)
-            .marks(program_wid)
-            .lefts
-            .contains(&WordId::BOS);
-        hist.corrections_for(program)
-            .marks(program_wid)
-            .lefts
-            .contains(&test_wid);
-        hist.corrections_for(program)
-            .marks(program_wid)
-            .rights
-            .contains(&WordId::EOS);
+        // 讀回來的更正紀錄要保留原本的 (左, 右) 組合
+        assert!(
+            restored
+                .corrections_for(test)
+                .marks(test_wid)
+                .matches(WordId::BOS, WordId::EOS)
+        );
+        assert!(
+            restored
+                .corrections_for(program)
+                .marks(program_wid)
+                .matches(test_wid, WordId::EOS)
+        );
+        assert!(
+            !restored
+                .corrections_for(program)
+                .marks(program_wid)
+                .has_left(WordId::BOS)
+        );
 
         let mut buffer2 = vec![];
         restored.to_writer(&st, &mut buffer2).unwrap();
