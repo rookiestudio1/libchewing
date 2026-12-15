@@ -1027,3 +1027,23 @@ fn random_operations_never_change_text_behind_the_user() {
         }
     }
 }
+
+#[test]
+fn commit_api_after_tab_outputs_displayed_text_and_resets() {
+    // 前端切換輸入模式時會直接呼叫 commit()，不經過按鍵
+    let (mut ed, fake) = connected_editor(TONES);
+    type_keys(&mut ed, "a9h9 ");
+    let local = ed.display();
+    apply(&mut ed, &fake, "mai cai", "", &opposite(&local));
+    type_keys(&mut ed, "\t");
+    assert_eq!(local, ed.display());
+    ed.commit().unwrap();
+    assert_eq!(local, ed.display_commit());
+    ed.ack();
+    type_keys(&mut ed, "a9h9 ");
+    assert_eq!(
+        opposite(&local),
+        ed.display(),
+        "下一句不可停在 Tab 選的結果"
+    );
+}
