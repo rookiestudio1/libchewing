@@ -45,16 +45,13 @@ pub(crate) fn chunks(comp: &Composition) -> Vec<Range<usize>> {
 
 /// 產生一段音節的請求。`chars` 為每個符號目前顯示的字。
 ///
-/// 只有一個音節又沒有前文時，遠端沒有更多資訊可以判斷，回傳 `None`。
+/// 有音節無法轉成拼音時回傳 `None`。
 pub(crate) fn request_for(
     comp: &Composition,
     chars: &[String],
     range: &Range<usize>,
 ) -> Option<RemoteRequest> {
     let context = context_before(chars, range.start);
-    if range.len() == 1 && context.is_empty() {
-        return None;
-    }
     let pinyin = comp.symbols()[range.clone()]
         .iter()
         .map(|sym| sym.to_syllable().and_then(to_pinyin))
@@ -160,10 +157,12 @@ mod tests {
     }
 
     #[test]
-    fn lone_syllable_without_context_is_skipped() {
-        assert_eq!(None, request_for(&composition("ㄕ"), &chars("是"), &(0..1)));
+    fn lone_syllable_needs_context_to_be_answerable() {
+        let lone = request_for(&composition("ㄕ"), &chars("是"), &(0..1)).unwrap();
+        assert!(!lone.is_answerable());
         let mut comp = composition("ㄎㄠ ㄕ");
         comp.set_gap(1, Gap::Break);
-        assert!(request_for(&comp, &chars("考試"), &(1..2)).is_some());
+        let second = request_for(&comp, &chars("考試"), &(1..2)).unwrap();
+        assert!(second.is_answerable());
     }
 }

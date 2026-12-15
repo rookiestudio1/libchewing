@@ -470,3 +470,157 @@ fn offline_editing_equals_fuzzy_engine() {
     }
     assert_eq!(4, google.display().chars().count());
 }
+
+/// 輸入 ㄇㄞ ㄘㄞ ㄇㄞ 並套用與本機不同的結果，回傳目前顯示的字。
+fn three_remote_characters(ed: &mut Editor, fake: &FakeConverter) -> String {
+    type_keys(ed, "a9h9a9 ");
+    let remote = opposite(&ed.display());
+    apply(ed, fake, "mai cai mai", "", &remote);
+    assert_eq!(remote, ed.display());
+    fake.take_sent();
+    remote
+}
+
+/// 開啟中間那個字的選字清單，回傳目前沒有顯示的那個候選字的位置。
+fn open_middle_candidates(ed: &mut Editor, shown: &str) -> usize {
+    ed.process_keyevent(LEFT);
+    ed.process_keyevent(LEFT);
+    ed.process_keyevent(DOWN);
+    assert!(ed.is_selecting());
+    let middle: String = shown.chars().skip(1).take(1).collect();
+    ed.paginated_candidates()
+        .unwrap()
+        .iter()
+        .position(|cand| *cand != middle)
+        .unwrap()
+}
+
+/// 只把中間的字換成相反的聲調。
+fn with_middle_changed(text: &str) -> String {
+    let chars: Vec<String> = text.chars().map(String::from).collect();
+    format!("{}{}{}", chars[0], opposite(&chars[1]), chars[2])
+}
+
+#[test]
+fn selecting_by_key_keeps_both_sides() {
+    let (mut ed, fake) = connected_editor(TONES);
+    let shown = three_remote_characters(&mut ed, &fake);
+    let nth = open_middle_candidates(&mut ed, &shown);
+    type_keys(&mut ed, &(nth + 1).to_string());
+    assert!(!ed.is_selecting());
+    assert_eq!(with_middle_changed(&shown), ed.display());
+    assert!(fake.take_sent().is_empty(), "已確定的字不需要重新查詢");
+}
+
+#[test]
+fn select_api_keeps_both_sides() {
+    let (mut ed, fake) = connected_editor(TONES);
+    let shown = three_remote_characters(&mut ed, &fake);
+    let nth = open_middle_candidates(&mut ed, &shown);
+    ed.select(nth).unwrap();
+    assert_eq!(with_middle_changed(&shown), ed.display());
+    assert!(fake.take_sent().is_empty());
+}
+
+#[test]
+fn quick_select_keeps_both_sides() {
+    let (mut ed, fake) = connected_editor(TONES);
+    ed.set_editor_options(|opt| {
+        opt.space_is_select_key = true;
+        opt.cycle_first_n_selects = 3;
+    });
+    let shown = three_remote_characters(&mut ed, &fake);
+    ed.process_keyevent(LEFT);
+    ed.process_keyevent(LEFT);
+    type_keys(&mut ed, " ");
+    assert_eq!(with_middle_changed(&shown), ed.display());
+}
+
+#[test]
+fn selecting_before_the_reply_still_asks_for_both_sides() {
+    let (mut ed, fake) = connected_editor(TONES);
+    type_keys(&mut ed, "a9h9 ");
+    let remote = opposite(&ed.display());
+    apply(&mut ed, &fake, "mai cai", "", &remote);
+    type_keys(&mut ed, "a9 ");
+    let shown = ed.display();
+    fake.take_sent();
+    // 最後一個字還是本機結果，選字之後仍要查詢
+    let nth = open_middle_candidates(&mut ed, &shown);
+    ed.select(nth).unwrap();
+    let changed = with_middle_changed(&shown);
+    assert_eq!(changed, ed.display());
+    let context: String = changed.chars().take(2).collect();
+    assert!(fake.take_sent().contains(&request("mai", &context)));
+}
+
+#[test]
+fn offline_selection_equals_fuzzy_engine() {
+    let mut google = google_editor(TONES, &[]);
+    let mut fuzzy = google_editor(TONES, &[]);
+    fuzzy.set_editor_options(|opt| {
+        opt.conversion_engine = ConversionEngineKind::FuzzyChewingEngine;
+    });
+    for ed in [&mut google, &mut fuzzy] {
+        type_keys(ed, "a9h9a9 ");
+        let shown = ed.display();
+        let nth = open_middle_candidates(ed, &shown);
+        ed.select(nth).unwrap();
+        type_keys(ed, "h9 ");
+    }
+    assert_eq!(fuzzy.display(), google.display());
+}
+
+#[test]
+fn auto_commit_keeps_remaining_text() {
+    // 用多組結果，避免剩下的字碰巧與本機結果相同
+    for remote in ["買菜買", "賣菜買", "買彩賣", "賣彩賣"] {
+        let (mut ed, fake) = connected_editor(TONES);
+        ed.set_editor_options(|opt| opt.auto_commit_threshold = 3);
+        type_keys(&mut ed, "a9h9a9 ");
+        apply(&mut ed, &fake, "mai cai mai", "", remote);
+        type_keys(&mut ed, "h9 ");
+        assert_eq!(3, ed.len());
+        let all = format!("{}{}", ed.display_commit(), ed.display());
+        assert_eq!(remote, all.chars().take(3).collect::<String>());
+    }
+}
+
+#[test]
+fn typing_after_selection_requests_only_the_tail() {
+    let (mut ed, fake) = connected_editor(TONES);
+    let shown = three_remote_characters(&mut ed, &fake);
+    let nth = open_middle_candidates(&mut ed, &shown);
+    ed.select(nth).unwrap();
+    let changed = with_middle_changed(&shown);
+    ed.process_keyevent(
+        KeyboardEvent::builder()
+            .code(keycode::KEY_END)
+            .ksym(keysym::SYM_END)
+            .build(),
+    );
+    type_keys(&mut ed, "h9 ");
+    let context: String = changed.chars().take(2).collect();
+    assert_eq!(vec![request("mai cai", &context)], fake.take_sent());
+    assert_eq!(changed, ed.display().chars().take(3).collect::<String>());
+}
+
+#[test]
+fn selection_does_not_leak_into_next_sentence() {
+    let (mut ed, fake) = connected_editor(TONES);
+    type_keys(&mut ed, "a9 ");
+    let alone = ed.display();
+    for end in ["\n", ""] {
+        ed.clear();
+        three_remote_characters(&mut ed, &fake);
+        let shown = ed.display();
+        let nth = open_middle_candidates(&mut ed, &shown);
+        ed.select(nth).unwrap();
+        type_keys(&mut ed, end);
+        if end.is_empty() {
+            ed.clear();
+        }
+        type_keys(&mut ed, "a9 ");
+        assert_eq!(alone, ed.display());
+    }
+}

@@ -193,6 +193,16 @@ pub struct Editor {
     state: Box<dyn State>,
 }
 
+/// 操作之前，用到遠端結果的畫面內容。
+struct RemoteShown {
+    symbols: Vec<Symbol>,
+    selections: Vec<Selection>,
+    /// 每個符號顯示的字。
+    chars: Vec<String>,
+    /// 各段是否都已經收到結果。
+    settled: bool,
+}
+
 #[derive(Debug)]
 pub(crate) struct SharedState {
     // static_words_path: PathBuf,
@@ -461,6 +471,7 @@ impl Editor {
         if self.shared.is_google() && self.is_empty() {
             // 沒有組字內容，套用不會影響畫面
             self.shared.remote.absorb();
+            self.shared.remote.finish_sentence();
         } else if self.accepts_remote() {
             self.shared.request_remote();
         }
@@ -619,6 +630,7 @@ impl Editor {
                 Some(selecting) => selecting,
                 None => bail!("Editor is not in selecting state"),
             };
+            let shown = self.shared.remote_shown();
             match selecting.select(&mut self.shared, n) {
                 Transition::ToState(to_state) => {
                     self.shared.last_key_behavior = EditorKeyBehavior::Absorb;
@@ -629,6 +641,9 @@ impl Editor {
                     self.shared.last_key_behavior = EditorKeyBehavior::Bell;
                 }
                 Transition::Spin(behavior) => self.shared.last_key_behavior = behavior,
+            }
+            if let Some(shown) = &shown {
+                self.shared.keep_after_edit(shown);
             }
             if self.shared.last_key_behavior == EditorKeyBehavior::Absorb {
                 self.shared.try_auto_commit();
@@ -693,7 +708,8 @@ impl Editor {
             dict: &self.shared.dict,
             string_table: &self.shared.string_table,
         };
-        remote::merge(self.hypotheses(), ctx, &self.shared.com, true, fetch)
+        let lookup = |req: &RemoteRequest| req.is_answerable().then(|| fetch(req)).flatten();
+        remote::merge(self.hypotheses(), ctx, &self.shared.com, true, &lookup)
     }
     /// TODO: doc, rename this to `render`?
     pub fn display(&self) -> String {
@@ -920,20 +936,46 @@ impl SharedState {
         let chars = remote::chars_of(shown, &self.com)?;
         Some((self.com.symbols().to_vec(), chars))
     }
-    /// 同 [`shown_chars`](Self::shown_chars)，但只在顯示的內容用到遠端結果時才有值。
+    /// 操作之前的畫面，只在顯示的內容用到遠端結果時才有值。
     ///
     /// 沒有遠端結果時不可固定任何字，本機引擎要能依後面的輸入重新選字。
-    fn remote_chars(&self) -> Option<(Vec<Symbol>, Vec<String>)> {
+    fn remote_shown(&self) -> Option<RemoteShown> {
         if !self.is_google() || self.com.is_empty() {
             return None;
         }
-        self.shown_chars()
-            .filter(|(_, chars)| self.remote.is_used_by(&self.com, chars))
+        let (symbols, chars) = self.shown_chars()?;
+        self.remote
+            .is_used_by(&self.com, &chars)
+            .then(|| RemoteShown {
+                symbols,
+                selections: self.com.selections().to_vec(),
+                settled: self.remote.is_settled(&self.com, &chars),
+                chars,
+            })
     }
-    /// 在中間插入或刪除後，讓沒有變動的部分維持原本顯示的字。
+    /// 編輯或選字之後，讓沒有變動的部分維持原本顯示的字。
+    fn keep_after_edit(&mut self, before: &RemoteShown) {
+        if self.com.symbols() != before.symbols {
+            self.hold_after_edit(&before.symbols, &before.chars);
+        } else if self.com.selections() != before.selections {
+            self.keep_after_select(before);
+        }
+    }
+    /// 選字會切開音節區並改變前文，左右兩邊沿用已經顯示的字。
+    fn keep_after_select(&mut self, before: &RemoteShown) {
+        let mut chars = before.chars.clone();
+        for sel in self.com.selections() {
+            let text = self.string_table.get_text(sel.wid).unwrap_or_default();
+            let text: Vec<_> = text.as_bytes().graphemes().map(String::from).collect();
+            if text.len() == sel.len() {
+                chars[sel.start..sel.end].clone_from_slice(&text);
+            }
+        }
+        self.remote.keep_shown(&self.com, &chars, before.settled);
+    }
+    /// 在中間插入或刪除後沿用前後的字，並等待新的結果。
     ///
-    /// `symbols` 與 `chars` 為編輯之前的符號與顯示的字。在結尾繼續輸入時，
-    /// 快取會沿用最長的前綴，不需要處理。
+    /// 在結尾繼續輸入時，快取會沿用最長的前綴，不需要處理。
     fn hold_after_edit(&mut self, symbols: &[Symbol], chars: &[String]) {
         let new = self.com.symbols();
         let same = |pair: &(&Symbol, &Symbol)| pair.0 == pair.1;
@@ -953,7 +995,7 @@ impl SharedState {
         let end = kept.len();
         kept[..head].clone_from_slice(&chars[..head]);
         kept[end - tail..].clone_from_slice(&chars[chars.len() - tail..]);
-        self.remote.hold_shown(&self.com, &kept);
+        self.remote.keep_shown(&self.com, &kept, false);
     }
     /// 將目前顯示的詞全部固定，之後的轉換不會再改變。
     fn freeze_displayed(&mut self) {
@@ -984,6 +1026,7 @@ impl SharedState {
         self.commit_buffer.clear();
         self.notice_buffer.clear();
         self.nth_conversion = 0;
+        self.remote.finish_sentence();
     }
     fn conversion(&self) -> Vec<Interval> {
         let ctx = ConvertCtx {
@@ -1290,6 +1333,7 @@ impl SharedState {
         if len <= self.options.auto_commit_threshold {
             return;
         }
+        let shown = self.remote_shown();
         let intervals: Vec<_> = self.intervals().collect();
 
         let mut remove = 0;
@@ -1302,6 +1346,11 @@ impl SharedState {
             }
         }
         self.com.remove_front(remove);
+        if let Some(shown) = shown {
+            // 左邊的字已經送出，剩下的字維持原樣
+            self.remote
+                .keep_shown(&self.com, &shown.chars[remove..], shown.settled);
+        }
         debug!(
             "buffer has {} symbols left after auto commit",
             self.com.len()
@@ -1422,7 +1471,7 @@ impl Editor {
         }
 
         let orig_nth_conv = self.shared.nth_conversion;
-        let shown = self.shared.remote_chars();
+        let shown = self.shared.remote_shown();
         loop {
             match self.state.next(&mut self.shared, key_event) {
                 Transition::ToState(to_state) => {
@@ -1439,8 +1488,8 @@ impl Editor {
                 }
             }
         }
-        if let Some((symbols, chars)) = shown {
-            self.shared.hold_after_edit(&symbols, &chars);
+        if let Some(shown) = &shown {
+            self.shared.keep_after_edit(shown);
         }
         // Short term fix for abbrev expansion.
         // To support this properly we need to allow different

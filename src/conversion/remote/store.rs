@@ -130,6 +130,9 @@ impl RemoteStore {
         if let Some(entry) = inner.cache.get(req) {
             return (!entry.text.is_empty()).then(|| entry.text.clone());
         }
+        if !req.is_answerable() {
+            return None;
+        }
         inner
             .cache
             .iter()
@@ -144,6 +147,7 @@ impl RemoteStore {
     pub(crate) fn request(&self, req: RemoteRequest) {
         let mut inner = self.inner.borrow_mut();
         if inner.suspended
+            || !req.is_answerable()
             || inner.converter.is_none()
             || inner
                 .cache
@@ -199,11 +203,34 @@ impl RemoteStore {
             .any(|req| self.lookup(&req).is_some())
     }
 
-    /// 對每一段 [`hold`](Self::hold) 住 `chars` 中的字。
-    pub(crate) fn hold_shown(&self, comp: &Composition, chars: &[String]) {
+    /// 各段是否都已經收到結果，不需要再查詢。
+    pub(crate) fn is_settled(&self, comp: &Composition, chars: &[String]) -> bool {
+        let inner = self.inner.borrow();
+        chunks(comp)
+            .iter()
+            .filter_map(|range| request_for(comp, chars, range))
+            .filter(RemoteRequest::is_answerable)
+            .all(|req| {
+                inner
+                    .cache
+                    .get(&req)
+                    .is_some_and(|entry| !entry.provisional)
+            })
+    }
+
+    /// 讓各段維持 `chars` 中的字。
+    ///
+    /// `settled` 為真時視為已確定的結果，不再查詢；否則只是暫用。
+    pub(crate) fn keep_shown(&self, comp: &Composition, chars: &[String], settled: bool) {
         for range in chunks(comp) {
-            if let Some(req) = request_for(comp, chars, &range) {
-                self.hold(req, chars[range].concat());
+            let Some(req) = request_for(comp, chars, &range) else {
+                continue;
+            };
+            let text = chars[range].concat();
+            if settled {
+                self.seed(req, text);
+            } else {
+                self.hold(req, text);
             }
         }
     }
@@ -235,6 +262,16 @@ impl RemoteStore {
         }
         self.invalidate();
         true
+    }
+
+    /// 一句結束，忘記只為了維持畫面而保留、不會再查詢的字。
+    pub(crate) fn finish_sentence(&self) {
+        let mut inner = self.inner.borrow_mut();
+        let before = inner.cache.len();
+        inner.cache.retain(|req, _| req.is_answerable());
+        if inner.cache.len() != before {
+            self.invalidate();
+        }
     }
 
     pub(crate) fn generation(&self) -> u64 {
@@ -344,6 +381,21 @@ mod tests {
         assert_eq!(None, store.lookup(&req), "不可退而使用前綴");
         store.request(req);
         assert!(fake.take_sent().is_empty());
+    }
+
+    #[test]
+    fn unanswerable_request_uses_only_its_own_text() {
+        let (store, fake) = connected();
+        let lone = request("shi", "");
+        store.seed(request("shi", "考"), "試".into());
+        store.request(lone.clone());
+        assert!(fake.take_sent().is_empty());
+        assert_eq!(None, store.lookup(&lone), "不可借用其他句子的結果");
+        store.seed(lone.clone(), "市".into());
+        assert_eq!(Some("市".into()), store.lookup(&lone));
+        store.finish_sentence();
+        assert_eq!(None, store.lookup(&lone), "不可影響下一句");
+        assert!(store.lookup(&request("shi", "考")).is_some());
     }
 
     #[test]

@@ -31,6 +31,15 @@ pub struct RemoteRequest {
     pub context: String,
 }
 
+impl RemoteRequest {
+    /// 遠端是否有足夠的資訊可以回答。
+    ///
+    /// 只有一個音節又沒有前文時，遠端只能回傳最常用的字，不如使用本機結果。
+    pub(crate) fn is_answerable(&self) -> bool {
+        self.pinyin.len() > 1 || !self.context.is_empty()
+    }
+}
+
 /// 遠端對一個請求的回應。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteReply {
