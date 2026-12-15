@@ -14,3 +14,6 @@ ureq = { version = "3.6.0", default-features = false, features = [
   "native-tls-no-default",
   "win-system-proxy",
 ] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

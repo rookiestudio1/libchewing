@@ -184,6 +184,7 @@ dependencies = [
  "chewing",
  "log",
  "serde_json",
+ "tempfile",
  "ureq",
 ]
 
