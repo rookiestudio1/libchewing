@@ -13,6 +13,10 @@ What's New in libchewing 0.14.0 (unreleased)
 * New API
   - editor: new API `set_keybindings` and `test_keybinding` can be used to
     set and query custom keybindings.
+  - editor: new conversion engine `GoogleEngine`, and new API
+    `set_remote_converter`, `remote_pending`, and `apply_remote`. Results from
+    a remote service are applied asynchronously. The local engine is used when
+    they are not available. Tones can be omitted.
 
 * Changes
   - BREAKING: dict: support for auto migration from the legacy
@@ -48,6 +52,9 @@ What's New in libchewing 0.14.0 (unreleased)
   - editor: simple conversion mode now auto commit first word for any
     non-selecting key.
   - editor: add initial support for rule based re-ranking.
+  - cloud: new optional crate `chewing-cloud` that converts with the Google
+    Input Tools endpoint. It sends the typed syllables to Google and is never
+    enabled by default.
 
 
 What's New in libchewing 0.13.1 (July 15, 2026)

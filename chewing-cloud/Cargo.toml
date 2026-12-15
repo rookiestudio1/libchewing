@@ -16,4 +16,5 @@ ureq = { version = "3.6.0", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+env_logger = { workspace = true }
 tempfile = { workspace = true }

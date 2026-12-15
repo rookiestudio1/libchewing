@@ -2,6 +2,8 @@
 
 use std::time::{Duration, Instant};
 
+use log::warn;
+
 /// 連續失敗幾次後開始暫停。
 const MAX_FAILURES: u32 = 3;
 const FIRST_PAUSE: Duration = Duration::from_secs(30);
@@ -40,6 +42,7 @@ impl Breaker {
             None if hard || self.failures >= MAX_FAILURES => FIRST_PAUSE,
             None => return,
         };
+        warn!("cloud conversion paused for {pause:?}");
         self.pause = Some((pause, now + pause));
     }
 }

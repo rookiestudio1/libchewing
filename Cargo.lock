@@ -182,6 +182,7 @@ name = "chewing-cloud"
 version = "0.14.0-rc.3"
 dependencies = [
  "chewing",
+ "env_logger",
  "log",
  "serde_json",
  "tempfile",
