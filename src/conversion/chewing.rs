@@ -76,7 +76,7 @@ impl ConversionEngine for ChewingEngine {
     }
 }
 
-fn glue_fn(com: &Composition, mut acc: Vec<Interval>, interval: Interval) -> Vec<Interval> {
+pub(super) fn glue_fn(com: &Composition, mut acc: Vec<Interval>, interval: Interval) -> Vec<Interval> {
     if acc.is_empty() {
         acc.push(interval);
         return acc;

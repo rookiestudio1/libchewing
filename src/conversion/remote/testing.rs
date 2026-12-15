@@ -1,6 +1,7 @@
 //! 遠端轉換相關測試共用的資料。
 
 use crate::{
+    conversion::{Composition, Symbol},
     dictionary::{StringTable, StringTableBuilder, WordVariant},
     lm::{StaticDict, StaticDictBuilder, StaticDictEntry},
     zhuyin::Syllable,
@@ -20,6 +21,10 @@ pub(crate) fn words(entries: &[(&str, &str)]) -> (StringTable, StaticDict) {
     for (word, _) in entries {
         builder.insert(word);
     }
+    // 詞數極少時完美雜湊可能永遠找不到解，加上用不到的詞避開
+    for i in 0..32 {
+        builder.insert(&format!("#{i}"));
+    }
     let string_table = builder.build();
     let mut dict = StaticDictBuilder::new();
     for (word, zhuyin) in entries {
@@ -32,4 +37,16 @@ pub(crate) fn words(entries: &[(&str, &str)]) -> (StringTable, StaticDict) {
         );
     }
     (string_table, dict.build())
+}
+
+/// 以空白分隔的注音與符號建立組字內容。不是注音的部分視為直接輸入的符號。
+pub(crate) fn composition(input: &str) -> Composition {
+    let mut comp = Composition::new();
+    for part in input.split_whitespace() {
+        comp.push(match part.parse::<Syllable>() {
+            Ok(syl) => Symbol::from(syl),
+            Err(_) => Symbol::Grapheme(part.to_owned()),
+        });
+    }
+    comp
 }

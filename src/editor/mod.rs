@@ -27,6 +27,7 @@ use crate::{
     conversion::{
         ChewingEngine, ConversionEngine, ConvertCtx, Decoder, Interval, LatticeBuilder, Outcome,
         RuleFilter, Selection, SelectionKind, SimpleEngine, Symbol, full_width_symbol_input,
+        remote::{self, RemoteRequest},
         special_symbol_input,
     },
     dictionary::{CompositeDict, LookupStrategy, StringTable, WordId},
@@ -615,6 +616,20 @@ impl Editor {
     }
     pub fn hypotheses(&self) -> Vec<Outcome> {
         self.shared.hypotheses()
+    }
+    /// 以 `fetch` 同步取得遠端結果並回傳合併後的轉換，不改變編輯器的狀態。
+    ///
+    /// 只供評測工具使用。
+    #[doc(hidden)]
+    pub fn evaluate_remote(
+        &self,
+        fetch: &dyn Fn(&RemoteRequest) -> Option<String>,
+    ) -> Vec<Outcome> {
+        let ctx = ConvertCtx {
+            dict: &self.shared.dict,
+            string_table: &self.shared.string_table,
+        };
+        remote::merge(self.hypotheses(), ctx, &self.shared.com, true, fetch)
     }
     /// TODO: doc, rename this to `render`?
     pub fn display(&self) -> String {

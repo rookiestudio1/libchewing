@@ -106,10 +106,7 @@ fn enter_on_unknown_syllable_keeps_bopomofo() {
 #[test]
 fn hsu_layout_requires_explicit_end_key() {
     // 許氏的 n 可以是 ㄋ 或 ㄣ，不可提早切成 ㄒㄧ＋ㄋ
-    let mut ed = google_editor(
-        &[("新", "ㄒㄧㄣ"), ("西", "ㄒㄧ"), ("你", "ㄋㄧˇ")],
-        &[],
-    );
+    let mut ed = google_editor(&[("新", "ㄒㄧㄣ"), ("西", "ㄒㄧ"), ("你", "ㄋㄧˇ")], &[]);
     ed.set_syllable_editor(Box::new(Hsu::new()));
     type_keys(&mut ed, "cen ");
     assert_eq!("新", ed.display());
@@ -123,4 +120,25 @@ fn fuzzy_engine_enter_still_outputs_bopomofo() {
     });
     type_keys(&mut ed, "su\n");
     assert_eq!("ㄋㄧ", ed.display());
+}
+
+const TONES: &[(&str, &str)] = &[
+    ("買", "ㄇㄞˇ"),
+    ("賣", "ㄇㄞˋ"),
+    ("菜", "ㄘㄞˋ"),
+    ("彩", "ㄘㄞˇ"),
+];
+
+#[test]
+fn evaluate_remote_merges_without_changing_editor() {
+    let mut ed = google_editor(TONES, &[]);
+    type_keys(&mut ed, "a94h9 ");
+    let before = ed.display();
+    let outcomes = ed.evaluate_remote(&|req| {
+        assert_eq!(["mai", "cai"], req.pinyin[..]);
+        Some("賣菜".into())
+    });
+    let text: String = outcomes[0].intervals.iter().map(|it| &*it.text).collect();
+    assert_eq!("賣菜", text);
+    assert_eq!(before, ed.display());
 }
