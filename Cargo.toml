@@ -22,7 +22,7 @@ features = ["sqlite"]
 
 [workspace]
 resolver = "3"
-members = ["capi", "fuzzer", "tests/testhelper", "tools"]
+members = ["capi", "chewing-cloud", "fuzzer", "tests/testhelper", "tools"]
 
 [workspace.package]
 version = "0.14.0-rc.3"
