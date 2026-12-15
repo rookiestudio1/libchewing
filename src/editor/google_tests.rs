@@ -713,3 +713,14 @@ fn fuzzy_engine_add_phrase_is_unchanged() {
     add_phrase(&mut ed, 2);
     assert_eq!(1, user_words(&ed, "ㄒㄧㄠ ㄇㄧㄥ").len());
 }
+
+#[test]
+fn failed_request_is_retried_on_next_key() {
+    let (mut ed, fake) = connected_editor(TONES);
+    type_keys(&mut ed, "a9h9 ");
+    fake.take_sent();
+    // 失敗的回應不會通知前端，前端不會呼叫 remote_pending
+    fake.reply(request("mai cai", ""), None);
+    ed.process_keyevent(LEFT);
+    assert_eq!(vec![request("mai cai", "")], fake.take_sent());
+}

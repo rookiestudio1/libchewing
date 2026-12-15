@@ -165,6 +165,8 @@ impl RemoteStore {
 
     /// 對還沒有結果的各段送出請求。`shown` 為目前顯示的轉換結果。
     pub(crate) fn request_missing(&self, comp: &Composition, shown: &Outcome) {
+        // 失敗的回應不會通知前端，先收下才知道哪些可以重送
+        self.pump();
         let Some(chars) = chars_of(shown, comp) else {
             return;
         };
