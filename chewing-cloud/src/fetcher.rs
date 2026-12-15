@@ -172,7 +172,6 @@ mod tests {
             Reply::Status(429, "slow down"),
             Reply::Status(403, ""),
             Reply::Status(500, ""),
-            Reply::Hang,
         ]);
         let fetcher = Fetcher::new(&server.config());
         assert!(matches!(
@@ -184,7 +183,16 @@ mod tests {
             Err(FetchError::Blocked(403))
         ));
         assert!(matches!(fetcher.fetch(&req()), Err(FetchError::Protocol)));
-        assert!(matches!(fetcher.fetch(&req()), Err(FetchError::Timeout)));
+    }
+
+    #[test]
+    fn slow_server_is_timeout() {
+        let mut config = TestServer::start(vec![Reply::Hang]).config();
+        config.timeout = std::time::Duration::from_millis(200);
+        assert_eq!(
+            Err(FetchError::Timeout),
+            Fetcher::new(&config).fetch(&req())
+        );
     }
 
     #[test]

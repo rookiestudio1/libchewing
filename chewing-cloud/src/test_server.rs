@@ -57,7 +57,8 @@ impl TestServer {
     pub(crate) fn config(&self) -> GoogleClientConfig {
         GoogleClientConfig {
             endpoint: format!("http://127.0.0.1:{}/request", self.port),
-            timeout: Duration::from_millis(500),
+            // 放寬時間，避免電腦忙碌時誤判。測試逾時的項目自行改短
+            timeout: Duration::from_secs(10),
         }
     }
     /// 至今建立過的連線數。

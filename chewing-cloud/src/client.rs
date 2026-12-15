@@ -85,21 +85,22 @@ impl Drop for GoogleClient {
 
 impl RemoteConverter for GoogleClient {
     fn request(&self, req: RemoteRequest) {
+        lock(&self.shared.queue).requests.push_back(req);
+        self.shared.wake.notify_one();
+    }
+
+    fn retain(&self, wanted: &[RemoteRequest]) {
         let mut queue = lock(&self.shared.queue);
-        // 打字比網路快時，只有最新的內容還有用
-        let (outdated, kept): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut queue.requests)
+        let (kept, obsolete): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut queue.requests)
             .into_iter()
-            .partition(|old| old.context == req.context && req.pinyin.starts_with(&old.pinyin));
+            .partition(|req| wanted.contains(req));
         queue.requests = kept;
         queue
             .replies
-            .extend(outdated.into_iter().map(|request| RemoteReply {
+            .extend(obsolete.into_iter().map(|request| RemoteReply {
                 request,
                 text: None,
             }));
-        queue.requests.push_back(req);
-        drop(queue);
-        self.shared.wake.notify_one();
     }
 
     fn try_recv(&self) -> Option<RemoteReply> {
@@ -122,7 +123,7 @@ impl Shared {
             } else {
                 None
             };
-            let has_text = text.is_some();
+            let has_text = text.as_ref().is_some_and(|text| !text.is_empty());
             lock(&self.queue)
                 .replies
                 .push_back(RemoteReply { request, text });
@@ -151,6 +152,7 @@ impl Shared {
     }
 }
 
+/// 查無可用結果時回傳空字串，查詢失敗時回傳 `None`。
 fn fetch(fetcher: &Fetcher, breaker: &mut Breaker, request: &RemoteRequest) -> Option<String> {
     let mut result = fetcher.fetch(request);
     if result == Err(FetchError::Network) {
@@ -160,7 +162,7 @@ fn fetch(fetcher: &Fetcher, breaker: &mut Breaker, request: &RemoteRequest) -> O
     match result {
         Ok(text) => {
             breaker.success();
-            text
+            Some(text.unwrap_or_default())
         }
         Err(error) => {
             let hard = matches!(error, FetchError::Blocked(_) | FetchError::Protocol);
@@ -196,7 +198,7 @@ mod tests {
     fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
         let start = Instant::now();
         while !done() {
-            assert!(start.elapsed() < Duration::from_secs(10), "逾時：{what}");
+            assert!(start.elapsed() < Duration::from_secs(30), "逾時：{what}");
             thread::sleep(Duration::from_millis(5));
         }
     }
@@ -235,33 +237,74 @@ mod tests {
         wait_until("通知", || notified.load(Ordering::SeqCst) == 1);
     }
 
-    #[test]
-    fn burst_sends_only_latest() {
+    /// 與核心相同的順序：先告知需要的請求，再送出新的。
+    fn submit(client: &GoogleClient, pinyin: &str) {
+        client.retain(&[req(pinyin)]);
+        client.request(req(pinyin));
+    }
+
+    /// 在第一筆還沒回應時依序輸入 `typed`，回傳伺服器收到的內容與是否得到文字。
+    fn type_faster_than_network(typed: &[&str]) -> (Vec<String>, Vec<(RemoteRequest, bool)>) {
         let (client, server, _) = start(vec![Reply::Delayed(Duration::from_millis(200))]);
-        let typed = ["shi", "shi a", "shi a b", "shi a b c", "shi a b c d"];
-        client.request(req(typed[0]));
+        submit(&client, typed[0]);
         wait_until("第一筆", || server.requests().len() == 2);
         for pinyin in &typed[1..] {
-            client.request(req(pinyin));
+            submit(&client, pinyin);
         }
-        let mut replies = receive(&client, 5);
-        assert_eq!(vec!["ni'hao", "shi", "shi'a'b'c'd"], server.texts());
-        replies.sort_by_key(|r| r.request.pinyin.len());
-        let answered: Vec<bool> = replies.iter().map(|r| r.text.is_some()).collect();
-        assert_eq!(vec![true, false, false, false, true], answered);
+        let replies = receive(&client, typed.len());
+        let answered = replies
+            .into_iter()
+            .map(|r| (r.request, r.text.is_some()))
+            .collect();
+        (server.texts(), answered)
     }
 
     #[test]
-    fn unrelated_requests_are_all_sent() {
+    fn burst_sends_only_latest() {
+        let typed = ["shi", "shi a", "shi a b", "shi a b c", "shi a b c d"];
+        let (sent, answered) = type_faster_than_network(&typed);
+        assert_eq!(vec!["ni'hao", "shi", "shi'a'b'c'd"], sent);
+        for (request, has_text) in answered {
+            let expected = request == req(typed[0]) || request == req(typed[4]);
+            assert_eq!(expected, has_text, "{request:?}");
+        }
+    }
+
+    #[test]
+    fn inserting_in_the_middle_sends_only_latest() {
+        let typed = ["ta qu", "ta zai qu", "ta zai jia qu", "ta zai jia li qu"];
+        let (sent, _) = type_faster_than_network(&typed);
+        assert_eq!(vec!["ni'hao", "ta'qu", "ta'zai'jia'li'qu"], sent);
+    }
+
+    #[test]
+    fn wanted_requests_are_all_sent() {
+        // 同一句的兩段，前段的拼音剛好是後段的開頭
         let (client, server, _) = start(vec![Reply::Delayed(Duration::from_millis(200))]);
-        client.request(req("shi a"));
+        submit(&client, "shi a");
         wait_until("第一筆", || server.requests().len() == 2);
-        client.request(req("ming tian"));
-        client.request(RemoteRequest {
-            context: "我".into(),
-            ..req("ming tian hao")
-        });
+        let wanted = [req("xie xie ni"), req("xie xie ni men")];
+        client.retain(&wanted);
+        for request in wanted {
+            client.request(request);
+        }
         assert!(receive(&client, 3).iter().all(|r| r.text.is_some()));
+    }
+
+    #[test]
+    fn unusable_result_is_an_empty_reply() {
+        let (client, _server, notified) = start(vec![Reply::Status(
+            200,
+            r#"["SUCCESS",[["ye'ti",["yeti"],[],{}]]]"#,
+        )]);
+        client.request(req("ye ti"));
+        assert_eq!(Some(""), receive(&client, 1)[0].text.as_deref());
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            0,
+            notified.load(Ordering::SeqCst),
+            "畫面不會改變，不需要通知"
+        );
     }
 
     #[test]
@@ -285,13 +328,13 @@ mod tests {
 
     #[test]
     fn drop_returns_quickly_and_silences_notify() {
-        let (client, server, notified) = start(vec![Reply::Delayed(Duration::from_millis(300))]);
+        let (client, server, notified) = start(vec![Reply::Delayed(Duration::from_secs(1))]);
         client.request(req("jin tian"));
         wait_until("請求送達", || server.requests().len() == 2);
         let start = Instant::now();
         drop(client);
-        assert!(start.elapsed() < Duration::from_millis(100));
-        thread::sleep(Duration::from_millis(600));
+        assert!(start.elapsed() < Duration::from_millis(500));
+        thread::sleep(Duration::from_millis(1500));
         assert_eq!(0, notified.load(Ordering::SeqCst));
     }
 

@@ -31,7 +31,10 @@ pub(crate) struct RemoteStore {
 #[derive(Debug)]
 struct Inner {
     converter: Option<Box<dyn RemoteConverter>>,
+    /// 遠端的結果，可以跨句子使用。空字串代表查無可用的結果。
     cache: HashMap<RemoteRequest, Entry>,
+    /// 為了維持畫面而保留的字，優先於 `cache`，只在目前這一句有效。
+    kept: HashMap<RemoteRequest, Kept>,
     in_flight: HashSet<RemoteRequest>,
     inbox: Vec<(RemoteRequest, String)>,
     clock: u64,
@@ -41,30 +44,27 @@ struct Inner {
 
 #[derive(Debug)]
 struct Entry {
-    /// 空字串代表字數不符、不採用的結果，保留下來以免重複查詢。
     text: String,
     updated: u64,
-    /// 編輯後暫時沿用的字，仍需要查詢。
-    provisional: bool,
+}
+
+#[derive(Debug)]
+struct Kept {
+    text: String,
+    updated: u64,
+    /// 是否不需要再查詢。為假時只是暫用，收到遠端的結果後就捨棄。
+    settled: bool,
 }
 
 impl Inner {
-    fn insert(&mut self, req: RemoteRequest, text: String, provisional: bool) {
-        let text = if text.as_bytes().graphemes().count() == req.pinyin.len() {
-            text
-        } else {
-            String::new()
-        };
+    fn tick(&mut self) -> u64 {
         self.clock += 1;
-        let updated = self.clock;
-        self.cache.insert(
-            req,
-            Entry {
-                text,
-                updated,
-                provisional,
-            },
-        );
+        self.clock
+    }
+
+    fn insert(&mut self, req: RemoteRequest, text: String) {
+        let updated = self.tick();
+        self.cache.insert(req, Entry { text, updated });
         if self.cache.len() > CACHE_SIZE {
             let oldest = self
                 .cache
@@ -76,6 +76,17 @@ impl Inner {
             }
         }
     }
+
+    /// 是否已經有結果，不需要查詢。
+    fn is_resolved(&self, req: &RemoteRequest) -> bool {
+        self.cache.contains_key(req) || self.kept.get(req).is_some_and(|kept| kept.settled)
+    }
+
+    fn give_up_queued(&self) {
+        if let Some(converter) = &self.converter {
+            converter.retain(&[]);
+        }
+    }
 }
 
 impl RemoteStore {
@@ -84,6 +95,7 @@ impl RemoteStore {
             inner: RefCell::new(Inner {
                 converter: None,
                 cache: HashMap::new(),
+                kept: HashMap::new(),
                 in_flight: HashSet::new(),
                 inbox: vec![],
                 clock: 0,
@@ -110,7 +122,9 @@ impl RemoteStore {
         inner.suspended = suspended;
         inner.prefer_user = prefer_user;
         if suspended {
+            inner.give_up_queued();
             inner.cache.clear();
+            inner.kept.clear();
             inner.in_flight.clear();
             inner.inbox.clear();
         }
@@ -127,32 +141,45 @@ impl RemoteStore {
     /// 本機結果，等新的回應到了再變一次。
     pub(crate) fn lookup(&self, req: &RemoteRequest) -> Option<String> {
         let inner = self.inner.borrow();
-        if let Some(entry) = inner.cache.get(req) {
-            return (!entry.text.is_empty()).then(|| entry.text.clone());
+        if let Some(kept) = inner.kept.get(req) {
+            return Some(kept.text.clone());
+        }
+        if let Some(entry) = inner.cache.get(req)
+            && !entry.text.is_empty()
+        {
+            return Some(entry.text.clone());
         }
         if !req.is_answerable() {
             return None;
         }
-        inner
+        let kept = inner
+            .kept
+            .iter()
+            .map(|(key, kept)| (key, &kept.text, true, kept.updated));
+        let cached = inner
             .cache
             .iter()
-            .filter(|(key, entry)| !entry.text.is_empty() && req.pinyin.starts_with(&key.pinyin))
-            .max_by_key(|(key, entry)| {
-                (key.pinyin.len(), key.context == req.context, entry.updated)
+            .map(|(key, entry)| (key, &entry.text, false, entry.updated));
+        kept.chain(cached)
+            .filter(|(key, text, ..)| !text.is_empty() && req.pinyin.starts_with(&key.pinyin))
+            .max_by_key(|(key, _, is_kept, updated)| {
+                (
+                    key.pinyin.len(),
+                    *is_kept,
+                    key.context == req.context,
+                    *updated,
+                )
             })
-            .map(|(_, entry)| entry.text.clone())
+            .map(|(_, text, ..)| text.clone())
     }
 
     /// 送出請求。已有結果或正在查詢時不重送。
-    pub(crate) fn request(&self, req: RemoteRequest) {
+    fn request(&self, req: RemoteRequest) {
         let mut inner = self.inner.borrow_mut();
         if inner.suspended
             || !req.is_answerable()
             || inner.converter.is_none()
-            || inner
-                .cache
-                .get(&req)
-                .is_some_and(|entry| !entry.provisional)
+            || inner.is_resolved(&req)
             || inner.inbox.iter().any(|(waiting, _)| *waiting == req)
             || !inner.in_flight.insert(req.clone())
         {
@@ -163,78 +190,93 @@ impl RemoteStore {
         }
     }
 
-    /// 對還沒有結果的各段送出請求。`shown` 為目前顯示的轉換結果。
+    /// 對還沒有結果的各段送出請求，並放棄不再需要的請求。
+    ///
+    /// `shown` 為目前顯示的轉換結果。
     pub(crate) fn request_missing(&self, comp: &Composition, shown: &Outcome) {
-        // 失敗的回應不會通知前端，先收下才知道哪些可以重送
-        self.pump();
         let Some(chars) = chars_of(shown, comp) else {
             return;
         };
+        let wanted: Vec<_> = {
+            let inner = self.inner.borrow();
+            let wanted = chunks(comp)
+                .iter()
+                .filter_map(|range| request_for(comp, &chars, range))
+                .filter(|req| req.is_answerable() && !inner.is_resolved(req))
+                .collect::<Vec<_>>();
+            if let Some(converter) = &inner.converter {
+                converter.retain(&wanted);
+            }
+            wanted
+        };
+        // 失敗或放棄的回應不會通知前端，先收下才知道哪些可以重送
+        self.pump();
+        for req in wanted {
+            self.request(req);
+        }
+    }
+
+    /// 目前顯示的每個字是否來自遠端結果，或先前保留的字。
+    pub(crate) fn coverage(&self, comp: &Composition, chars: &[String]) -> Vec<bool> {
+        let mut covered = vec![false; chars.len()];
         for range in chunks(comp) {
-            if let Some(req) = request_for(comp, &chars, &range) {
-                self.request(req);
+            let Some(text) = request_for(comp, chars, &range).and_then(|req| self.lookup(&req))
+            else {
+                continue;
+            };
+            for (i, ch) in range.zip(text.as_bytes().graphemes()) {
+                covered[i] = chars[i] == ch;
+            }
+        }
+        covered
+    }
+
+    /// 選字或送出前段之後，讓剩下的各段維持 `chars` 中的字。
+    ///
+    /// 整段都來自遠端時不再查詢；含有本機結果時只是暫用，仍要查詢。
+    pub(crate) fn keep_shown(&self, comp: &Composition, chars: &[String], covered: &[bool]) {
+        for range in chunks(comp) {
+            if let Some(req) = request_for(comp, chars, &range) {
+                let settled = covered[range.clone()].iter().all(|covered| *covered);
+                self.keep(req, chars[range].concat(), settled);
             }
         }
     }
 
-    /// 直接寫入結果，用來保留已經顯示的字。
-    pub(crate) fn seed(&self, req: RemoteRequest, text: String) {
-        let mut inner = self.inner.borrow_mut();
-        if inner.suspended {
-            return;
-        }
-        inner.insert(req, text, false);
-        self.invalidate();
-    }
-
-    /// 暫時沿用目前顯示的字，直到收到遠端的結果。已有結果時不改變。
-    pub(crate) fn hold(&self, req: RemoteRequest, text: String) {
-        let mut inner = self.inner.borrow_mut();
-        if inner.suspended || inner.cache.contains_key(&req) {
-            return;
-        }
-        inner.insert(req, text, true);
-        self.invalidate();
-    }
-
-    /// 顯示的內容是否用到遠端結果。
-    pub(crate) fn is_used_by(&self, comp: &Composition, chars: &[String]) -> bool {
-        chunks(comp)
-            .iter()
-            .filter_map(|range| request_for(comp, chars, range))
-            .any(|req| self.lookup(&req).is_some())
-    }
-
-    /// 各段是否都已經收到結果，不需要再查詢。
-    pub(crate) fn is_settled(&self, comp: &Composition, chars: &[String]) -> bool {
-        let inner = self.inner.borrow();
-        chunks(comp)
-            .iter()
-            .filter_map(|range| request_for(comp, chars, range))
-            .filter(RemoteRequest::is_answerable)
-            .all(|req| {
-                inner
-                    .cache
-                    .get(&req)
-                    .is_some_and(|entry| !entry.provisional)
-            })
-    }
-
-    /// 讓各段維持 `chars` 中的字。
-    ///
-    /// `settled` 為真時視為已確定的結果，不再查詢；否則只是暫用。
-    pub(crate) fn keep_shown(&self, comp: &Composition, chars: &[String], settled: bool) {
+    /// 編輯之後暫用 `chars` 中的字，直到收到遠端的結果。已有結果的段不改變。
+    pub(crate) fn hold_shown(&self, comp: &Composition, chars: &[String]) {
         for range in chunks(comp) {
             let Some(req) = request_for(comp, chars, &range) else {
                 continue;
             };
-            let text = chars[range].concat();
-            if settled {
-                self.seed(req, text);
-            } else {
-                self.hold(req, text);
+            let inner = self.inner.borrow();
+            let known = inner.kept.contains_key(&req)
+                || inner
+                    .cache
+                    .get(&req)
+                    .is_some_and(|entry| !entry.text.is_empty());
+            drop(inner);
+            if !known {
+                self.keep(req, chars[range].concat(), false);
             }
         }
+    }
+
+    fn keep(&self, req: RemoteRequest, text: String, settled: bool) {
+        let mut inner = self.inner.borrow_mut();
+        if inner.suspended {
+            return;
+        }
+        let updated = inner.tick();
+        inner.kept.insert(
+            req,
+            Kept {
+                text,
+                updated,
+                settled,
+            },
+        );
+        self.invalidate();
     }
 
     /// 收取回應，有尚未套用的文字時回傳真。不影響轉換結果。
@@ -242,10 +284,14 @@ impl RemoteStore {
         let mut inner = self.inner.borrow_mut();
         while let Some(reply) = inner.converter.as_ref().and_then(|conv| conv.try_recv()) {
             inner.in_flight.remove(&reply.request);
-            if let Some(text) = reply.text
-                && !inner.suspended
-            {
+            let Some(text) = reply.text.filter(|_| !inner.suspended) else {
+                continue;
+            };
+            if text.as_bytes().graphemes().count() == reply.request.pinyin.len() {
                 inner.inbox.push((reply.request, text));
+            } else {
+                // 沒有可用的文字，只記住不需要再查詢
+                inner.insert(reply.request, String::new());
             }
         }
         !inner.inbox.is_empty()
@@ -260,18 +306,21 @@ impl RemoteStore {
             return false;
         }
         for (req, text) in inbox {
-            inner.insert(req, text, false);
+            if inner.kept.get(&req).is_some_and(|kept| !kept.settled) {
+                inner.kept.remove(&req);
+            }
+            inner.insert(req, text);
         }
         self.invalidate();
         true
     }
 
-    /// 一句結束，忘記只為了維持畫面而保留、不會再查詢的字。
+    /// 一句結束，放棄排隊中的請求，並忘記只為了維持畫面而保留的字。
     pub(crate) fn finish_sentence(&self) {
         let mut inner = self.inner.borrow_mut();
-        let before = inner.cache.len();
-        inner.cache.retain(|req, _| req.is_answerable());
-        if inner.cache.len() != before {
+        inner.give_up_queued();
+        if !inner.kept.is_empty() {
+            inner.kept.clear();
             self.invalidate();
         }
     }
@@ -283,6 +332,13 @@ impl RemoteStore {
     /// 詞庫或設定改變，先前的轉換結果不可再沿用。
     pub(crate) fn invalidate(&self) {
         self.generation.set(self.generation.get() + 1);
+    }
+
+    /// 直接寫入遠端的結果。
+    #[cfg(test)]
+    pub(crate) fn seed(&self, req: RemoteRequest, text: String) {
+        self.inner.borrow_mut().insert(req, text);
+        self.invalidate();
     }
 }
 
@@ -357,32 +413,51 @@ mod tests {
     }
 
     #[test]
-    fn held_text_is_used_until_the_reply_arrives() {
+    fn provisional_text_is_used_until_the_reply_arrives() {
         let (store, fake) = connected();
         let req = request("jin tian", "");
-        store.hold(req.clone(), "金天".into());
+        store.keep(req.clone(), "金天".into(), false);
         assert_eq!(Some("金天".into()), store.lookup(&req));
         store.request(req.clone());
         assert_eq!(vec![req.clone()], fake.take_sent());
         fake.reply(req.clone(), Some("今天"));
         store.absorb();
-        store.hold(req.clone(), "金天".into());
         assert_eq!(Some("今天".into()), store.lookup(&req));
     }
 
     #[test]
-    fn rejected_length_is_not_requested_again() {
+    fn settled_text_overrides_results_only_in_this_sentence() {
         let (store, fake) = connected();
-        let req = request("ye ti", "");
-        store.seed(request("ye", ""), "也".into());
+        let req = request("jin tian", "");
+        store.seed(req.clone(), "今天".into());
+        store.keep(req.clone(), "金天".into(), true);
         store.request(req.clone());
-        fake.take_sent();
-        fake.reply(req.clone(), Some("yeti"));
-        store.pump();
-        store.absorb();
-        assert_eq!(None, store.lookup(&req), "不可退而使用前綴");
-        store.request(req);
         assert!(fake.take_sent().is_empty());
+        assert_eq!(Some("金天".into()), store.lookup(&req));
+        // 選字之前送出的請求晚到，也不可改變畫面
+        fake.reply(req.clone(), Some("今天"));
+        store.absorb();
+        assert_eq!(Some("金天".into()), store.lookup(&req));
+        store.finish_sentence();
+        assert_eq!(Some("今天".into()), store.lookup(&req));
+    }
+
+    #[test]
+    fn unusable_reply_is_remembered_without_changing_text() {
+        for useless in ["", "yeti"] {
+            let (store, fake) = connected();
+            let req = request("ye ti", "");
+            store.seed(request("ye", "我"), "也".into());
+            let before = store.lookup(&req);
+            assert_eq!(Some("也".into()), before);
+            store.request(req.clone());
+            fake.take_sent();
+            fake.reply(req.clone(), Some(useless));
+            assert!(!store.pump());
+            assert_eq!(before, store.lookup(&req));
+            store.request(req);
+            assert!(fake.take_sent().is_empty());
+        }
     }
 
     #[test]
@@ -393,7 +468,7 @@ mod tests {
         store.request(lone.clone());
         assert!(fake.take_sent().is_empty());
         assert_eq!(None, store.lookup(&lone), "不可借用其他句子的結果");
-        store.seed(lone.clone(), "市".into());
+        store.keep(lone.clone(), "市".into(), true);
         assert_eq!(Some("市".into()), store.lookup(&lone));
         store.finish_sentence();
         assert_eq!(None, store.lookup(&lone), "不可影響下一句");
@@ -435,7 +510,7 @@ mod tests {
         fake.take_sent();
         store.set_flags(true, true);
         assert_eq!(None, store.lookup(&cached));
-        store.seed(cached.clone(), "今天".into());
+        store.keep(cached.clone(), "今天".into(), true);
         store.request(cached.clone());
         fake.reply(waiting.clone(), Some("明天"));
         assert!(!store.pump());

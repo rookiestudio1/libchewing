@@ -45,7 +45,9 @@ impl RemoteRequest {
 pub struct RemoteReply {
     /// 對應的請求。
     pub request: RemoteRequest,
-    /// 轉換後的文字。查詢失敗、被放棄或查無結果時為 `None`。
+    /// 轉換後的文字。
+    ///
+    /// 空字串代表查無可用的結果，不需要再查詢。查詢失敗或被放棄時為 `None`，之後可以重送。
     pub text: Option<String>,
 }
 
@@ -55,6 +57,13 @@ pub struct RemoteReply {
 pub trait RemoteConverter: Debug {
     /// 排入請求。每個請求都必須得到剛好一個回應，放棄的請求以 `None` 回應。
     fn request(&self, req: RemoteRequest);
+    /// 告知目前仍然需要的請求，在送出新的請求之前呼叫。
+    ///
+    /// 還在排隊、但不在 `wanted` 中的請求已經過時，應該放棄並以 `None` 回應，
+    /// 讓最新的內容不必等待。不支援放棄時可以不處理。
+    fn retain(&self, wanted: &[RemoteRequest]) {
+        let _ = wanted;
+    }
     /// 取出一筆已經完成的回應。
     fn try_recv(&self) -> Option<RemoteReply>;
 }

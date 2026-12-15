@@ -119,6 +119,8 @@ pub struct EditorOptions {
     /// 使用 Google 引擎時，自訂詞是否優先於遠端結果。
     pub remote_prefer_user_phrases: bool,
     /// 暫停使用遠端，並忘記已經收到的結果。用於密碼等私密欄位。
+    ///
+    /// 解除時若組字區還有內容，會等到清空之後才恢復，避免送出私密內容。
     pub remote_suspended: bool,
 }
 
@@ -199,8 +201,8 @@ struct RemoteShown {
     selections: Vec<Selection>,
     /// 每個符號顯示的字。
     chars: Vec<String>,
-    /// 各段是否都已經收到結果。
-    settled: bool,
+    /// 每個字是否來自遠端結果。
+    covered: Vec<bool>,
 }
 
 #[derive(Debug)]
@@ -214,6 +216,8 @@ pub(crate) struct SharedState {
     syl: Box<dyn SyllableEditor>,
     conv: Box<dyn ConversionEngine>,
     remote: Rc<RemoteStore>,
+    /// 組字區中有暫停期間輸入的內容，清空之前不可使用遠端。
+    remote_blocked: bool,
     string_table: StringTable,
     dict: CompositeDict,
     decoder: Decoder,
@@ -373,6 +377,7 @@ impl Editor {
                 syl: Box::new(Standard::new()),
                 conv,
                 remote: Rc::new(RemoteStore::new()),
+                remote_blocked: false,
                 string_table,
                 dict,
                 decoder,
@@ -467,11 +472,11 @@ impl Editor {
             && !state.is::<QuickSelect>()
     }
     /// 使用者的操作處理完後，送出還沒有結果的部分。
-    fn update_remote(&self) {
+    fn update_remote(&mut self) {
         if self.shared.is_google() && self.is_empty() {
             // 沒有組字內容，套用不會影響畫面
             self.shared.remote.absorb();
-            self.shared.remote.finish_sentence();
+            self.shared.finish_sentence();
         } else if self.accepts_remote() {
             self.shared.request_remote();
         }
@@ -485,6 +490,7 @@ impl Editor {
     }
     pub fn clear_composition_editor(&mut self) {
         self.shared.com.clear();
+        self.shared.finish_sentence();
     }
     pub fn clear_syllable_editor(&mut self) {
         self.shared.syl.clear();
@@ -538,10 +544,7 @@ impl Editor {
                 )),
             }
         }
-        self.shared.remote.set_flags(
-            self.shared.options.remote_suspended,
-            self.shared.options.remote_prefer_user_phrases,
-        );
+        self.shared.sync_remote_flags();
     }
     pub fn entering_syllable(&self) -> bool {
         !self.shared.syl.is_empty()
@@ -923,6 +926,23 @@ impl SharedState {
     fn is_google(&self) -> bool {
         self.options.conversion_engine == ConversionEngineKind::GoogleEngine
     }
+    /// 將選項套用到遠端狀態。
+    ///
+    /// 解除暫停時，組字區可能還有暫停期間輸入的私密內容，清空之後才真正解除。
+    fn sync_remote_flags(&mut self) {
+        if self.options.remote_suspended {
+            self.remote_blocked = true;
+        } else if self.com.is_empty() && self.syl.is_empty() {
+            self.remote_blocked = false;
+        }
+        self.remote
+            .set_flags(self.remote_blocked, self.options.remote_prefer_user_phrases);
+    }
+    /// 組字區已經清空。
+    fn finish_sentence(&mut self) {
+        self.remote.finish_sentence();
+        self.sync_remote_flags();
+    }
     fn request_remote(&self) {
         let outcomes = self.hypotheses();
         if let Some(best) = outcomes.first() {
@@ -944,14 +964,13 @@ impl SharedState {
             return None;
         }
         let (symbols, chars) = self.shown_chars()?;
-        self.remote
-            .is_used_by(&self.com, &chars)
-            .then(|| RemoteShown {
-                symbols,
-                selections: self.com.selections().to_vec(),
-                settled: self.remote.is_settled(&self.com, &chars),
-                chars,
-            })
+        let covered = self.remote.coverage(&self.com, &chars);
+        covered.contains(&true).then(|| RemoteShown {
+            symbols,
+            selections: self.com.selections().to_vec(),
+            chars,
+            covered,
+        })
     }
     /// 編輯或選字之後，讓沒有變動的部分維持原本顯示的字。
     fn keep_after_edit(&mut self, before: &RemoteShown) {
@@ -971,7 +990,7 @@ impl SharedState {
                 chars[sel.start..sel.end].clone_from_slice(&text);
             }
         }
-        self.remote.keep_shown(&self.com, &chars, before.settled);
+        self.remote.keep_shown(&self.com, &chars, &before.covered);
     }
     /// 在中間插入或刪除後沿用前後的字，並等待新的結果。
     ///
@@ -995,9 +1014,11 @@ impl SharedState {
         let end = kept.len();
         kept[..head].clone_from_slice(&chars[..head]);
         kept[end - tail..].clone_from_slice(&chars[chars.len() - tail..]);
-        self.remote.keep_shown(&self.com, &kept, false);
+        self.remote.hold_shown(&self.com, &kept);
     }
-    /// 將目前顯示的詞全部固定，之後的轉換不會再改變。
+    /// 將目前顯示的字全部固定，之後的轉換不會再改變。
+    ///
+    /// 逐字固定，刪除詞的一部分時其餘的字才不會跟著改變。
     fn freeze_displayed(&mut self) {
         let intervals = self.conversion();
         self.nth_conversion = 0;
@@ -1010,13 +1031,15 @@ impl SharedState {
             {
                 continue;
             }
-            let wid = self.string_table.intern(&interval.text);
-            self.com.select(Selection {
-                start: range.start,
-                end: range.end,
-                wid,
-                kind: SelectionKind::Manual,
-            });
+            for (i, ch) in range.zip(interval.text.as_bytes().graphemes()) {
+                let wid = self.string_table.intern(ch);
+                self.com.select(Selection {
+                    start: i,
+                    end: i + 1,
+                    wid,
+                    kind: SelectionKind::Manual,
+                });
+            }
         }
     }
     fn clear(&mut self) {
@@ -1026,7 +1049,7 @@ impl SharedState {
         self.commit_buffer.clear();
         self.notice_buffer.clear();
         self.nth_conversion = 0;
-        self.remote.finish_sentence();
+        self.finish_sentence();
     }
     fn conversion(&self) -> Vec<Interval> {
         let ctx = ConvertCtx {
@@ -1397,8 +1420,11 @@ impl SharedState {
         self.com.remove_front(remove);
         if let Some(shown) = shown {
             // 左邊的字已經送出，剩下的字維持原樣
-            self.remote
-                .keep_shown(&self.com, &shown.chars[remove..], shown.settled);
+            self.remote.keep_shown(
+                &self.com,
+                &shown.chars[remove..],
+                &shown.covered[remove..],
+            );
         }
         debug!(
             "buffer has {} symbols left after auto commit",
@@ -1519,6 +1545,13 @@ impl Editor {
             self.shared.commit_buffer.clear();
         }
 
+        if self.shared.is_google()
+            && self.shared.nth_conversion != 0
+            && key_event.ksym != SYM_TAB
+        {
+            // 必須在處理按鍵之前固定，否則刪除等操作會先改變其他字
+            self.shared.freeze_displayed();
+        }
         let orig_nth_conv = self.shared.nth_conversion;
         let shown = self.shared.remote_shown();
         loop {
@@ -2071,6 +2104,10 @@ impl State for EnteringSyllable {
             SYM_RETURN
                 if shared.options.conversion_engine == ConversionEngineKind::GoogleEngine =>
             {
+                if shared.syl.is_empty() {
+                    // 前端已經直接清除注音，例如切換中英文
+                    return Transition::RetryWith(Box::new(Entering));
+                }
                 // 省略聲調時句尾的音節通常還沒完成，先轉成字讓使用者看過，
                 // 下一次 Enter 才送出
                 match shared.finish_syllable() {

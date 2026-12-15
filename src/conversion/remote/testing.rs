@@ -81,6 +81,7 @@ pub(crate) fn request(pinyin: &str, context: &str) -> RemoteRequest {
 #[derive(Debug, Default)]
 struct FakeState {
     sent: Vec<RemoteRequest>,
+    wanted: Vec<RemoteRequest>,
     replies: VecDeque<RemoteReply>,
 }
 
@@ -96,6 +97,10 @@ impl FakeConverter {
     pub(crate) fn take_sent(&self) -> Vec<RemoteRequest> {
         std::mem::take(&mut self.0.borrow_mut().sent)
     }
+    /// 最近一次得知仍然需要的請求。
+    pub(crate) fn wanted(&self) -> Vec<RemoteRequest> {
+        self.0.borrow().wanted.clone()
+    }
     pub(crate) fn reply(&self, request: RemoteRequest, text: Option<&str>) {
         self.0.borrow_mut().replies.push_back(RemoteReply {
             request,
@@ -107,6 +112,9 @@ impl FakeConverter {
 impl RemoteConverter for FakeConverter {
     fn request(&self, req: RemoteRequest) {
         self.0.borrow_mut().sent.push(req);
+    }
+    fn retain(&self, wanted: &[RemoteRequest]) {
+        self.0.borrow_mut().wanted = wanted.to_vec();
     }
     fn try_recv(&self) -> Option<RemoteReply> {
         self.0.borrow_mut().replies.pop_front()

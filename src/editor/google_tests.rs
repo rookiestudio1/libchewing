@@ -724,3 +724,306 @@ fn failed_request_is_retried_on_next_key() {
     ed.process_keyevent(LEFT);
     assert_eq!(vec![request("mai cai", "")], fake.take_sent());
 }
+
+// ---- 審查後補上的情境 ----
+
+const APPLE: &[(&str, &str)] = &[
+    ("我", "ㄨㄛˇ"),
+    ("要", "ㄧㄠˋ"),
+    ("買", "ㄇㄞˇ"),
+    ("賣", "ㄇㄞˋ"),
+    ("蘋", "ㄆㄧㄥˊ"),
+    ("平", "ㄆㄧㄥˊ"),
+    ("果", "ㄍㄨㄛˇ"),
+    ("過", "ㄍㄨㄛˋ"),
+    ("蘋果", "ㄆㄧㄥˊ ㄍㄨㄛˇ"),
+    ("平果", "ㄆㄧㄥˊ ㄍㄨㄛˇ"),
+];
+
+/// 逐鍵輸入「我要買蘋果」，前三個音節單獨查詢時遠端認為是「我要賣」。
+fn type_apple(ed: &mut Editor, fake: &FakeConverter) {
+    type_keys(ed, "ji ul a9 ");
+    apply(ed, fake, "wo yao mai", "", "我要賣");
+    assert_eq!("我要賣", ed.display());
+    type_keys(ed, "qu/ eji ");
+}
+
+/// 在結尾的「ㄆㄧㄥ ㄍㄨㄛ」選取指定的詞。
+fn select_apple(ed: &mut Editor, word: &str) {
+    ed.process_keyevent(LEFT);
+    ed.process_keyevent(LEFT);
+    ed.process_keyevent(DOWN);
+    let nth = ed
+        .paginated_candidates()
+        .unwrap()
+        .iter()
+        .position(|cand| cand == word)
+        .unwrap();
+    ed.select(nth).unwrap();
+}
+
+#[test]
+fn kept_text_does_not_leak_into_next_sentence() {
+    let (mut ed, fake) = connected_editor(APPLE);
+    type_apple(&mut ed, &fake);
+    apply(&mut ed, &fake, "wo yao mai ping guo", "", "我要買蘋果");
+    select_apple(&mut ed, "蘋果");
+    assert_eq!("我要買蘋果", ed.display());
+    type_keys(&mut ed, "\n");
+    assert_eq!("我要買蘋果", ed.display_commit());
+    type_keys(&mut ed, "ji ul a9 ");
+    assert_eq!("我要賣", ed.display(), "應使用遠端原本的結果");
+}
+
+#[test]
+fn selecting_before_the_last_reply_keeps_other_text() {
+    let (mut ed, fake) = connected_editor(APPLE);
+    type_apple(&mut ed, &fake);
+    // 最後一個音節的回應還沒到，畫面沿用四個音節的結果
+    fake.reply(request("wo yao mai ping", ""), Some("我要買蘋"));
+    ed.apply_remote();
+    let shown = ed.display();
+    assert!(shown.starts_with("我要買蘋"), "{shown}");
+    select_apple(&mut ed, "蘋果");
+    assert_eq!("我要買蘋果", ed.display());
+}
+
+#[test]
+fn unusable_reply_is_not_requested_again() {
+    let (mut ed, fake) = connected_editor(TONES);
+    type_keys(&mut ed, "a9h9 ");
+    fake.take_sent();
+    let shown = ed.display();
+    for useless in ["", "maicai"] {
+        fake.reply(request("mai cai", ""), Some(useless));
+        assert!(!ed.remote_pending(), "沒有可用的文字，不需要更新畫面");
+        for _ in 0..3 {
+            ed.process_keyevent(LEFT);
+        }
+        assert!(fake.take_sent().is_empty());
+        assert_eq!(shown, ed.display());
+    }
+}
+
+#[test]
+fn obsolete_requests_are_given_up() {
+    let (mut ed, fake) = connected_editor(TONES);
+    type_keys(&mut ed, "a9h9 ");
+    ed.process_keyevent(LEFT);
+    // 在中間插入，原本的請求不再需要
+    type_keys(&mut ed, "a9 ");
+    assert_eq!(vec![request("mai mai cai", "")], fake.wanted());
+    type_keys(&mut ed, "\n");
+    assert!(fake.wanted().is_empty(), "送出之後不再需要任何請求");
+}
+
+#[test]
+fn editing_after_tab_keeps_displayed_text() {
+    let delete = KeyboardEvent::builder()
+        .code(keycode::KEY_DELETE)
+        .ksym(keysym::SYM_DELETE)
+        .build();
+    for remote in ["買菜買", "賣菜買", "買彩賣", "賣彩賣"] {
+        let (mut ed, fake) = connected_editor(TONES);
+        type_keys(&mut ed, "a9h9a9 ");
+        apply(&mut ed, &fake, "mai cai mai", "", remote);
+        type_keys(&mut ed, "\t");
+        let shown = ed.display();
+        ed.process_keyevent(BACKSPACE);
+        let head: String = shown.chars().take(2).collect();
+        assert_eq!(head, ed.display(), "{remote}");
+        ed.process_keyevent(LEFT);
+        ed.process_keyevent(delete);
+        assert_eq!(head.chars().take(1).collect::<String>(), ed.display());
+    }
+}
+
+#[test]
+fn backspace_after_tab_keeps_the_rest_of_a_word() {
+    let (mut ed, fake) = connected_editor(APPLE);
+    type_keys(&mut ed, "qu/ eji ");
+    for (remote, local) in [("平果", "蘋果"), ("蘋果", "平果")] {
+        fake.reply(request("ping guo", ""), Some(remote));
+        ed.apply_remote();
+        if ed.display() != remote
+            || !ed
+                .hypotheses()
+                .iter()
+                .any(|o| o.intervals[0].text.as_ref() == local)
+        {
+            continue;
+        }
+        while ed.display() != local {
+            type_keys(&mut ed, "\t");
+        }
+        ed.process_keyevent(BACKSPACE);
+        assert_eq!(local.chars().take(1).collect::<String>(), ed.display());
+        return;
+    }
+    panic!("測試資料無法產生兩種不同的結果");
+}
+
+#[test]
+fn private_text_is_not_sent_after_resuming() {
+    let (mut ed, fake) = connected_editor(TONES);
+    ed.set_editor_options(|opt| opt.remote_suspended = true);
+    type_keys(&mut ed, "a9h9a9 ");
+    ed.set_editor_options(|opt| opt.remote_suspended = false);
+    ed.process_keyevent(LEFT);
+    type_keys(&mut ed, "h9 ");
+    assert!(fake.take_sent().is_empty(), "暫停期間輸入的內容不可送出");
+    ed.clear();
+    type_keys(&mut ed, "a9h9 ");
+    assert_eq!(vec![request("mai cai", "")], fake.take_sent());
+}
+
+#[test]
+fn private_text_stays_private_until_committed() {
+    let (mut ed, fake) = connected_editor(TONES);
+    ed.set_editor_options(|opt| opt.remote_suspended = true);
+    type_keys(&mut ed, "a9h9 ");
+    ed.set_editor_options(|opt| opt.remote_suspended = false);
+    type_keys(&mut ed, "\n");
+    assert!(fake.take_sent().is_empty());
+    type_keys(&mut ed, "a9h9 ");
+    assert_eq!(1, fake.take_sent().len());
+}
+
+#[test]
+fn enter_works_after_bopomofo_is_cleared() {
+    // 切換中英文時前端會直接清除注音
+    let (mut ed, _) = connected_editor(TONES);
+    type_keys(&mut ed, "a9h9 a");
+    let shown = ed.display();
+    ed.clear_syllable_editor();
+    type_keys(&mut ed, "\n");
+    assert_eq!(shown, ed.display_commit());
+}
+
+/// 固定種子的簡單亂數，讓失敗可以重現。
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize % n
+    }
+}
+
+/// 依拼音產生合法但隨機的用字。
+fn random_text(rng: &mut Lcg, req: &crate::conversion::remote::RemoteRequest) -> String {
+    req.pinyin
+        .iter()
+        .map(|pinyin| {
+            let chars: &[&str] = match pinyin.as_str() {
+                "mai" => &["買", "賣"],
+                "ping" => &["蘋", "平"],
+                "guo" => &["果", "過"],
+                "wo" => &["我"],
+                _ => &["要"],
+            };
+            chars[rng.below(chars.len())]
+        })
+        .collect()
+}
+
+#[test]
+fn random_operations_never_change_text_behind_the_user() {
+    let special = |code, ksym| special_key(code, ksym);
+    let keys = [
+        special(keycode::KEY_LEFT, keysym::SYM_LEFT),
+        special(keycode::KEY_RIGHT, keysym::SYM_RIGHT),
+        special(keycode::KEY_HOME, keysym::SYM_HOME),
+        special(keycode::KEY_END, keysym::SYM_END),
+        special(keycode::KEY_BACKSPACE, keysym::SYM_BACKSPACE),
+        special(keycode::KEY_DELETE, keysym::SYM_DELETE),
+        special(keycode::KEY_TAB, keysym::SYM_TAB),
+        special(keycode::KEY_DOWN, keysym::SYM_DOWN),
+        special(keycode::KEY_ESC, keysym::SYM_ESC),
+        special(keycode::KEY_ENTER, keysym::SYM_RETURN),
+        special(keycode::KEY_CAPSLOCK, keysym::SYM_CAPSLOCK),
+    ];
+    // 可用環境變數指定「起點,數量」分給多個行程執行更多組
+    let range = std::env::var("CHEWING_FUZZ_SEEDS").unwrap_or("0,60".into());
+    let (first, count) = range.split_once(',').expect("格式為「起點,數量」");
+    let first: u64 = first.parse().unwrap();
+    for seed in first..first + count.parse::<u64>().unwrap() {
+        let mut rng = Lcg(seed);
+        let (mut ed, fake) = connected_editor(APPLE);
+        ed.set_editor_options(|opt| {
+            opt.auto_commit_threshold = 6 + seed as usize % 4;
+            if seed % 3 == 0 {
+                opt.space_is_select_key = true;
+                opt.cycle_first_n_selects = 2;
+            }
+        });
+        let mut waiting = vec![];
+        for step in 0..80 {
+            let at = format!("種子 {seed}，第 {step} 步");
+            match rng.below(12) {
+                0..=4 => {
+                    let syllable = ["ji ", "ul4", "a9", "a93", "qu/", "eji ", "eji3", ",", "a"];
+                    type_keys(&mut ed, syllable[rng.below(syllable.len())]);
+                }
+                5..=7 => {
+                    let key = keys[rng.below(keys.len())];
+                    let shown = ed.display();
+                    let commits = key.ksym == keysym::SYM_RETURN
+                        && ed.is_entering()
+                        && !ed.entering_syllable()
+                        && !shown.is_empty();
+                    ed.process_keyevent(key);
+                    if commits {
+                        assert_eq!(shown, ed.display_commit(), "{at}");
+                    }
+                }
+                8 => {
+                    let nth = rng.below(3);
+                    let _ = ed.select(nth);
+                }
+                // 收到回應與套用是兩件事，中間可能還有其他按鍵
+                9..=10 => {
+                    let shown = ed.display();
+                    if !waiting.is_empty() {
+                        let req: crate::conversion::remote::RemoteRequest =
+                            waiting.swap_remove(rng.below(waiting.len()));
+                        let text = match rng.below(6) {
+                            0 => None,
+                            1 => Some(String::new()),
+                            _ => Some(random_text(&mut rng, &req)),
+                        };
+                        fake.reply(req, text.as_deref());
+                    }
+                    let _ = ed.remote_pending();
+                    assert_eq!(shown, ed.display(), "{at}：套用之前畫面不可改變");
+                }
+                _ => {
+                    let shown = ed.display();
+                    let pending = ed.remote_pending();
+                    assert_eq!(shown, ed.display(), "{at}：套用之前畫面不可改變");
+                    let changed = ed.apply_remote();
+                    assert_eq!(changed, shown != ed.display(), "{at}");
+                    assert!(pending || !changed, "{at}");
+                }
+            }
+            waiting.extend(fake.take_sent());
+            let count = ed.display().chars().count();
+            assert_eq!(ed.len(), count, "{at}：字數與符號數不符");
+            for sel in ed.shared.com.selections() {
+                let text = ed.shared.string_table.get_text(sel.wid).unwrap();
+                let shown: String = ed
+                    .display()
+                    .chars()
+                    .skip(sel.start)
+                    .take(sel.len())
+                    .collect();
+                if ed.shared.nth_conversion == 0 {
+                    assert_eq!(text, shown, "{at}：選過的字改變了");
+                }
+            }
+        }
+    }
+}
