@@ -39,7 +39,7 @@ use crate::{
     logger::init_scoped_logging,
     public::{
         CHEWING_CONVERSION_ENGINE, CHINESE_MODE, ChewingConfigData, ChewingContext, FULLSHAPE_MODE,
-        FUZZY_CHEWING_CONVERSION_ENGINE, HALFSHAPE_MODE, IntervalType, MAX_CHI_SYMBOL_LEN,
+        FUZZY_CHEWING_CONVERSION_ENGINE, GOOGLE_CONVERSION_ENGINE, HALFSHAPE_MODE, IntervalType, MAX_CHI_SYMBOL_LEN,
         MAX_SELKEY, SIMPLE_CONVERSION_ENGINE, SYMBOL_MODE, SelKeys,
     },
 };
@@ -431,6 +431,7 @@ pub unsafe extern "C" fn chewing_config_get_int(
             ConversionEngineKind::SimpleEngine => SIMPLE_CONVERSION_ENGINE,
             ConversionEngineKind::ChewingEngine => CHEWING_CONVERSION_ENGINE,
             ConversionEngineKind::FuzzyChewingEngine => FUZZY_CHEWING_CONVERSION_ENGINE,
+            ConversionEngineKind::GoogleEngine => GOOGLE_CONVERSION_ENGINE,
         },
         "chewing.enable_fullwidth_toggle_key" => option.enable_fullwidth_toggle_key as c_int,
         "chewing.sort_candidates_by_frequency" => option.sort_candidates_by_frequency as c_int,

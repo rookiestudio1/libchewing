@@ -48,6 +48,8 @@ mod composition_editor;
 pub mod keybind;
 mod selection;
 pub mod zhuyin_layout;
+#[cfg(test)]
+mod google_tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LanguageMode {
@@ -72,6 +74,22 @@ pub enum ConversionEngineKind {
     SimpleEngine,
     ChewingEngine,
     FuzzyChewingEngine,
+    /// 由遠端服務決定整句用字，沒有遠端結果時等同 `FuzzyChewingEngine`。
+    GoogleEngine,
+}
+
+impl ConversionEngineKind {
+    /// 這個引擎查詢詞庫時使用的策略。
+    pub fn lookup_strategy(self) -> LookupStrategy {
+        match self {
+            ConversionEngineKind::SimpleEngine | ConversionEngineKind::ChewingEngine => {
+                LookupStrategy::Standard
+            }
+            ConversionEngineKind::FuzzyChewingEngine | ConversionEngineKind::GoogleEngine => {
+                LookupStrategy::FuzzyPartialPrefix
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -439,7 +457,8 @@ impl Editor {
                     decoder: self.shared.decoder.clone(),
                     rule_filter,
                 }),
-                ConversionEngineKind::FuzzyChewingEngine => Box::new(ChewingEngine {
+                ConversionEngineKind::FuzzyChewingEngine
+                | ConversionEngineKind::GoogleEngine => Box::new(ChewingEngine {
                     word_lattice_builder: LatticeBuilder {
                         strategy: LookupStrategy::FuzzyPartialPrefix,
                     },
@@ -1012,6 +1031,50 @@ impl SharedState {
         self.dict.user_history.remove(syllables, wid);
         self.dirty_level += 1;
         Ok(())
+    }
+    /// 詞庫中是否有以這個音節開頭的字。
+    fn is_known_syllable(&self, syl: Syllable) -> bool {
+        !syl.is_empty()
+            && !self
+                .dict
+                .lookup(&[syl], LookupStrategy::FuzzyPartialPrefix)
+                .is_empty()
+    }
+    /// Google 引擎的注音按鍵處理，可省略聲調。
+    ///
+    /// 無法接續，或接上之後不是任何既有音節的開頭時就切開。切不出有效音節時
+    /// 維持原狀，避免使用者打的注音無聲消失。
+    fn google_key_press(&mut self, ev: KeyboardEvent) -> KeyBehavior {
+        if !self.syl.supports_toneless() || self.syl.is_empty() {
+            return self.syl.key_press(ev);
+        }
+        let mut merged = self.syl.clone();
+        let splits = self.syl.starts_new_syllable(ev)
+            || merged.key_press(ev) == KeyBehavior::Absorb
+                && !self.is_known_syllable(merged.read());
+        if !splits {
+            return self.syl.key_press(ev);
+        }
+        let current = self.syl.read();
+        if !self.is_known_syllable(current) {
+            return KeyBehavior::NoWord;
+        }
+        self.syl.clear();
+        self.syl.key_press(ev);
+        KeyBehavior::Fuzzy(current)
+    }
+    /// 以空白鍵結束目前的音節並清空注音。查無此音時保留注音並回傳 `None`。
+    fn finish_syllable(&mut self) -> Option<Syllable> {
+        let mut syl = self.syl.clone();
+        let space = KeyboardEvent::builder()
+            .code(KEY_SPACE)
+            .ksym(SYM_SPACE)
+            .build();
+        if syl.key_press(space) != KeyBehavior::Commit || !self.is_known_syllable(syl.read()) {
+            return None;
+        }
+        self.syl.clear();
+        Some(syl.read())
     }
     fn switch_language_mode(&mut self) {
         self.options = EditorOptions {
@@ -1737,6 +1800,19 @@ impl State for EnteringSyllable {
                 }
                 self.start_entering()
             }
+            SYM_RETURN
+                if shared.options.conversion_engine == ConversionEngineKind::GoogleEngine =>
+            {
+                // 省略聲調時句尾的音節通常還沒完成，先轉成字讓使用者看過，
+                // 下一次 Enter 才送出
+                match shared.finish_syllable() {
+                    Some(syl) => {
+                        shared.com.insert(Symbol::from(syl));
+                        self.start_entering()
+                    }
+                    None => self.spin_bell(),
+                }
+            }
             SYM_RETURN => {
                 for ch in shared.syl.read().to_string().chars() {
                     shared.insert_grapheme(ch);
@@ -1745,15 +1821,13 @@ impl State for EnteringSyllable {
                 self.start_entering()
             }
             _ => {
-                let lookup_strategy = match shared.options.conversion_engine {
+                let lookup_strategy = shared.options.conversion_engine.lookup_strategy();
+                let key_behavior = match shared.options.conversion_engine {
+                    ConversionEngineKind::GoogleEngine => shared.google_key_press(ev),
+                    ConversionEngineKind::FuzzyChewingEngine => shared.syl.fuzzy_key_press(ev),
                     ConversionEngineKind::ChewingEngine | ConversionEngineKind::SimpleEngine => {
-                        LookupStrategy::Standard
+                        shared.syl.key_press(ev)
                     }
-                    ConversionEngineKind::FuzzyChewingEngine => LookupStrategy::FuzzyPartialPrefix,
-                };
-                let key_behavior = match lookup_strategy {
-                    LookupStrategy::FuzzyPartialPrefix => shared.syl.fuzzy_key_press(ev),
-                    LookupStrategy::Standard => shared.syl.key_press(ev),
                 };
                 match key_behavior {
                     KeyBehavior::Absorb => self.spin_absorb(),

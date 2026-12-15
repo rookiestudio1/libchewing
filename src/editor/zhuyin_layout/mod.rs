@@ -200,25 +200,37 @@ pub trait SyllableEditor: Display + Debug {
     /// If a syllable is completed prematurely due to fuzzy logic, a
     /// `Fuzzy(Syllable)` will be returned.
     fn fuzzy_key_press(&mut self, key: KeyboardEvent) -> KeyBehavior {
+        if self.starts_new_syllable(key) {
+            let ret = KeyBehavior::Fuzzy(self.read());
+            self.clear();
+            self.key_press(key);
+            return ret;
+        }
+        self.key_press(key)
+    }
+    /// 這個按鍵是否無法接在目前的音節後面，必須另起新的音節。
+    ///
+    /// 只看注音符號的位置，不判斷接上之後是不是存在的音節。
+    fn starts_new_syllable(&self, key: KeyboardEvent) -> bool {
         if self.is_empty() {
-            return self.key_press(key);
+            return false;
         }
         let mut clone = self.clone();
         clone.clear();
         clone.key_press(key);
         let current_syl = self.read();
         let new_syl = clone.read();
-        if current_syl.has_initial() && new_syl.has_initial()
+        current_syl.has_initial() && new_syl.has_initial()
             || current_syl.has_medial() && (new_syl.has_initial() || new_syl.has_medial())
             || current_syl.has_rime()
                 && (new_syl.has_initial() || new_syl.has_medial() || new_syl.has_rime())
-        {
-            let ret = KeyBehavior::Fuzzy(current_syl);
-            self.clear();
-            self.key_press(key);
-            return ret;
-        }
-        self.key_press(key)
+    }
+    /// 是否能在省略聲調時自動切開音節。
+    ///
+    /// 只有一鍵對應一個符號的鍵盤可以。一鍵代表多個符號的鍵盤要等到
+    /// 聲調鍵或空白鍵才能決定是哪個符號。
+    fn supports_toneless(&self) -> bool {
+        false
     }
     /// Removes the last input from the buffer.
     fn remove_last(&mut self);

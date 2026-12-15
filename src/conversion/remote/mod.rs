@@ -5,3 +5,5 @@
 pub use self::pinyin::to_pinyin;
 
 mod pinyin;
+#[cfg(test)]
+pub(crate) mod testing;

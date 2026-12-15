@@ -106,6 +106,10 @@ impl SyllableEditor for Standard {
         KeyBehavior::Absorb
     }
 
+    fn supports_toneless(&self) -> bool {
+        true
+    }
+
     fn is_empty(&self) -> bool {
         self.syllable.is_empty()
     }
