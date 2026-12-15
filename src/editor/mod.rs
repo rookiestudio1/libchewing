@@ -41,7 +41,7 @@ use crate::{
     lm::{LoadMode, StaticDict, StaticLm},
     path::SearchPath,
     user::{UserDict, UserHistory, migrate_v3_to_v4, should_migrate_from_v3},
-    zhuyin::Syllable,
+    zhuyin::{Bopomofo, Syllable},
 };
 
 mod abbrev;
@@ -1140,6 +1140,50 @@ impl SharedState {
             }
         })
     }
+    /// 為省略聲調的音節補上該字的讀音，讓自訂詞在打聲調時也能使用。
+    ///
+    /// 沒有聲調可能是省略，也可能是一聲。只有剛好一種讀音符合時才補上，
+    /// 多音字維持使用者輸入的樣子。
+    fn resolve_tones(&self, syllables: &[Syllable], phrase: &str) -> Vec<Syllable> {
+        let resolve = |syl: Syllable, ch: &str| -> Option<Syllable> {
+            if syl.has_tone() {
+                return None;
+            }
+            let wid = self.string_table.get_wid(ch)?;
+            let tones = [
+                None,
+                Some(Bopomofo::TONE2),
+                Some(Bopomofo::TONE3),
+                Some(Bopomofo::TONE4),
+                Some(Bopomofo::TONE5),
+            ];
+            let mut readings = tones.into_iter().filter_map(|tone| {
+                let mut reading = syl;
+                if let Some(tone) = tone {
+                    reading.update(tone);
+                }
+                self.dict
+                    .lookup(&[reading], LookupStrategy::Standard)
+                    .iter()
+                    .any(|entry| entry.wid == wid)
+                    .then_some(reading)
+            });
+            match (readings.next(), readings.next()) {
+                (Some(reading), None) => Some(reading),
+                _ => None,
+            }
+        };
+        let mut chars = phrase.as_bytes().graphemes();
+        syllables
+            .iter()
+            .map(|syl| {
+                chars
+                    .next()
+                    .and_then(|ch| resolve(*syl, ch))
+                    .unwrap_or(*syl)
+            })
+            .collect()
+    }
     // FIXME enhance user visible reporting
     fn learn_phrase_in_range_quiet(&mut self, start: usize, end: usize) -> Result<String, String> {
         if end > self.com.len() {
@@ -1164,6 +1208,11 @@ impl SharedState {
             .skip(start)
             .take(end - start)
             .collect::<String>();
+        let syllables = if self.is_google() {
+            self.resolve_tones(&syllables, &phrase)
+        } else {
+            syllables
+        };
         if self
             .dict
             .user_dict

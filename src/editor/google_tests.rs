@@ -1,8 +1,12 @@
 //! Google 選字引擎與編輯器的整合測試。
 
-use super::{ConversionEngineKind, Editor, EditorBuilder, EditorKeyBehavior, zhuyin_layout::Hsu};
+use super::{
+    ConversionEngineKind, Editor, EditorBuilder, EditorKeyBehavior, UserPhraseAddDirection,
+    zhuyin_layout::Hsu,
+};
 use crate::{
     conversion::remote::testing::{FakeConverter, request, syllables, words},
+    dictionary::LookupStrategy,
     input::{
         KeyboardEvent, keycode,
         keymap::{QWERTY_MAP, map_ascii},
@@ -623,4 +627,89 @@ fn selection_does_not_leak_into_next_sentence() {
         type_keys(&mut ed, "a9 ");
         assert_eq!(alone, ed.display());
     }
+}
+
+const NAME: &[(&str, &str)] = &[
+    ("王", "ㄨㄤˊ"),
+    ("王", "ㄨㄤˋ"),
+    ("小", "ㄒㄧㄠˇ"),
+    ("明", "ㄇㄧㄥˊ"),
+    ("名", "ㄇㄧㄥˊ"),
+];
+
+/// 以 Ctrl+數字把游標左邊的字加入自訂詞。
+fn add_phrase(ed: &mut Editor, len: u8) {
+    ed.set_editor_options(|opt| opt.user_phrase_add_dir = UserPhraseAddDirection::Backward);
+    let mut event = map_ascii(&QWERTY_MAP, b'0' + len);
+    event.state = KeyboardEvent::builder().control().build().state;
+    ed.process_keyevent(event);
+    assert!(
+        ed.notification().starts_with("加入："),
+        "{}",
+        ed.notification()
+    );
+}
+
+fn user_words(ed: &Editor, zhuyin: &str) -> Vec<String> {
+    ed.shared
+        .dict
+        .user_dict
+        .lookup(&syllables(zhuyin), LookupStrategy::Standard)
+        .into_iter()
+        .map(|(wid, _)| ed.shared.string_table.get_text(wid).unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn added_phrase_gets_unique_tones() {
+    let mut ed = google_editor(NAME, &[]);
+    type_keys(&mut ed, "vulau/ ");
+    let phrase = ed.display();
+    add_phrase(&mut ed, 2);
+    assert_eq!(vec![phrase], user_words(&ed, "ㄒㄧㄠˇ ㄇㄧㄥˊ"));
+    assert!(user_words(&ed, "ㄒㄧㄠ ㄇㄧㄥ").is_empty());
+}
+
+#[test]
+fn ambiguous_tone_is_kept_as_typed() {
+    let mut ed = google_editor(NAME, &[]);
+    type_keys(&mut ed, "j;vul ");
+    add_phrase(&mut ed, 2);
+    assert_eq!(vec!["王小"], user_words(&ed, "ㄨㄤ ㄒㄧㄠˇ"));
+}
+
+#[test]
+fn typed_tone_is_never_changed() {
+    let mut ed = google_editor(NAME, &[]);
+    type_keys(&mut ed, "j;4vul ");
+    add_phrase(&mut ed, 2);
+    assert_eq!(vec!["王小"], user_words(&ed, "ㄨㄤˋ ㄒㄧㄠˇ"));
+}
+
+#[test]
+fn added_phrase_takes_effect_immediately() {
+    let (mut ed, fake) = connected_editor(NAME);
+    type_keys(&mut ed, "vulau/ ");
+    let phrase = ed.display();
+    let other = if phrase == "小明" {
+        "小名"
+    } else {
+        "小明"
+    };
+    add_phrase(&mut ed, 2);
+    ed.clear();
+    type_keys(&mut ed, "vulau/ ");
+    apply(&mut ed, &fake, "xiao ming", "", other);
+    assert_eq!(phrase, ed.display());
+}
+
+#[test]
+fn fuzzy_engine_add_phrase_is_unchanged() {
+    let mut ed = google_editor(NAME, &[]);
+    ed.set_editor_options(|opt| {
+        opt.conversion_engine = ConversionEngineKind::FuzzyChewingEngine;
+    });
+    type_keys(&mut ed, "vulau/ ");
+    add_phrase(&mut ed, 2);
+    assert_eq!(1, user_words(&ed, "ㄒㄧㄠ ㄇㄧㄥ").len());
 }
