@@ -1,9 +1,12 @@
 //! 遠端轉換相關測試共用的資料。
 
+use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+
+use super::{RemoteConverter, RemoteReply, RemoteRequest};
 use crate::{
-    conversion::{Composition, Symbol},
-    dictionary::{StringTable, StringTableBuilder, WordVariant},
-    lm::{StaticDict, StaticDictBuilder, StaticDictEntry},
+    conversion::{ChewingEngine, Composition, Decoder, LatticeBuilder, RuleFilter, Symbol},
+    dictionary::{LookupStrategy, StringTable, StringTableBuilder, WordVariant},
+    lm::{StaticDict, StaticDictBuilder, StaticDictEntry, StaticLm},
     zhuyin::Syllable,
 };
 
@@ -49,4 +52,63 @@ pub(crate) fn composition(input: &str) -> Composition {
         });
     }
     comp
+}
+
+/// 與正式的模糊引擎相同設定的本機引擎。
+pub(crate) fn fuzzy_engine() -> ChewingEngine {
+    let mut rule_filter = RuleFilter::new();
+    rule_filter.enable();
+    ChewingEngine {
+        word_lattice_builder: LatticeBuilder {
+            strategy: LookupStrategy::FuzzyPartialPrefix,
+        },
+        decoder: Decoder {
+            lm: StaticLm::new(),
+            lambda: Decoder::LAMBDA,
+        },
+        rule_filter,
+    }
+}
+
+/// 建立請求。`pinyin` 以空白分隔。
+pub(crate) fn request(pinyin: &str, context: &str) -> RemoteRequest {
+    RemoteRequest {
+        pinyin: pinyin.split_whitespace().map(String::from).collect(),
+        context: context.into(),
+    }
+}
+
+#[derive(Debug, Default)]
+struct FakeState {
+    sent: Vec<RemoteRequest>,
+    replies: VecDeque<RemoteReply>,
+}
+
+/// 記錄請求，由測試決定何時回應的傳輸層。複製後共用同一份狀態。
+#[derive(Debug, Default, Clone)]
+pub(crate) struct FakeConverter(Rc<RefCell<FakeState>>);
+
+impl FakeConverter {
+    pub(crate) fn boxed(&self) -> Option<Box<dyn RemoteConverter>> {
+        Some(Box::new(self.clone()))
+    }
+    /// 取出至今收到的請求。
+    pub(crate) fn take_sent(&self) -> Vec<RemoteRequest> {
+        std::mem::take(&mut self.0.borrow_mut().sent)
+    }
+    pub(crate) fn reply(&self, request: RemoteRequest, text: Option<&str>) {
+        self.0.borrow_mut().replies.push_back(RemoteReply {
+            request,
+            text: text.map(String::from),
+        });
+    }
+}
+
+impl RemoteConverter for FakeConverter {
+    fn request(&self, req: RemoteRequest) {
+        self.0.borrow_mut().sent.push(req);
+    }
+    fn try_recv(&self) -> Option<RemoteReply> {
+        self.0.borrow_mut().replies.pop_front()
+    }
 }
