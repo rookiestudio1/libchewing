@@ -7,7 +7,12 @@ use std::{
 
 use bstr::ByteSlice;
 
-use super::{RemoteConverter, RemoteRequest};
+use super::{
+    RemoteConverter, RemoteRequest,
+    merge::chars_of,
+    segment::{chunks, request_for},
+};
+use crate::conversion::{Composition, Outcome};
 
 /// 快取的筆數上限。
 const CACHE_SIZE: usize = 256;
@@ -39,10 +44,12 @@ struct Entry {
     /// 空字串代表字數不符、不採用的結果，保留下來以免重複查詢。
     text: String,
     updated: u64,
+    /// 編輯後暫時沿用的字，仍需要查詢。
+    provisional: bool,
 }
 
 impl Inner {
-    fn insert(&mut self, req: RemoteRequest, text: String) {
+    fn insert(&mut self, req: RemoteRequest, text: String, provisional: bool) {
         let text = if text.as_bytes().graphemes().count() == req.pinyin.len() {
             text
         } else {
@@ -50,7 +57,14 @@ impl Inner {
         };
         self.clock += 1;
         let updated = self.clock;
-        self.cache.insert(req, Entry { text, updated });
+        self.cache.insert(
+            req,
+            Entry {
+                text,
+                updated,
+                provisional,
+            },
+        );
         if self.cache.len() > CACHE_SIZE {
             let oldest = self
                 .cache
@@ -131,7 +145,10 @@ impl RemoteStore {
         let mut inner = self.inner.borrow_mut();
         if inner.suspended
             || inner.converter.is_none()
-            || inner.cache.contains_key(&req)
+            || inner
+                .cache
+                .get(&req)
+                .is_some_and(|entry| !entry.provisional)
             || inner.inbox.iter().any(|(waiting, _)| *waiting == req)
             || !inner.in_flight.insert(req.clone())
         {
@@ -142,14 +159,53 @@ impl RemoteStore {
         }
     }
 
+    /// 對還沒有結果的各段送出請求。`shown` 為目前顯示的轉換結果。
+    pub(crate) fn request_missing(&self, comp: &Composition, shown: &Outcome) {
+        let Some(chars) = chars_of(shown, comp) else {
+            return;
+        };
+        for range in chunks(comp) {
+            if let Some(req) = request_for(comp, &chars, &range) {
+                self.request(req);
+            }
+        }
+    }
+
     /// 直接寫入結果，用來保留已經顯示的字。
     pub(crate) fn seed(&self, req: RemoteRequest, text: String) {
         let mut inner = self.inner.borrow_mut();
         if inner.suspended {
             return;
         }
-        inner.insert(req, text);
+        inner.insert(req, text, false);
         self.invalidate();
+    }
+
+    /// 暫時沿用目前顯示的字，直到收到遠端的結果。已有結果時不改變。
+    pub(crate) fn hold(&self, req: RemoteRequest, text: String) {
+        let mut inner = self.inner.borrow_mut();
+        if inner.suspended || inner.cache.contains_key(&req) {
+            return;
+        }
+        inner.insert(req, text, true);
+        self.invalidate();
+    }
+
+    /// 顯示的內容是否用到遠端結果。
+    pub(crate) fn is_used_by(&self, comp: &Composition, chars: &[String]) -> bool {
+        chunks(comp)
+            .iter()
+            .filter_map(|range| request_for(comp, chars, range))
+            .any(|req| self.lookup(&req).is_some())
+    }
+
+    /// 對每一段 [`hold`](Self::hold) 住 `chars` 中的字。
+    pub(crate) fn hold_shown(&self, comp: &Composition, chars: &[String]) {
+        for range in chunks(comp) {
+            if let Some(req) = request_for(comp, chars, &range) {
+                self.hold(req, chars[range].concat());
+            }
+        }
     }
 
     /// 收取回應，有尚未套用的文字時回傳真。不影響轉換結果。
@@ -175,7 +231,7 @@ impl RemoteStore {
             return false;
         }
         for (req, text) in inbox {
-            inner.insert(req, text);
+            inner.insert(req, text, false);
         }
         self.invalidate();
         true
@@ -259,6 +315,20 @@ mod tests {
         store.seed(request("jin tian", ""), "今天".into());
         store.request(request("jin tian tian", ""));
         assert_eq!(1, fake.take_sent().len());
+    }
+
+    #[test]
+    fn held_text_is_used_until_the_reply_arrives() {
+        let (store, fake) = connected();
+        let req = request("jin tian", "");
+        store.hold(req.clone(), "金天".into());
+        assert_eq!(Some("金天".into()), store.lookup(&req));
+        store.request(req.clone());
+        assert_eq!(vec![req.clone()], fake.take_sent());
+        fake.reply(req.clone(), Some("今天"));
+        store.absorb();
+        store.hold(req.clone(), "金天".into());
+        assert_eq!(Some("今天".into()), store.lookup(&req));
     }
 
     #[test]

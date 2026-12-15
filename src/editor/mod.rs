@@ -10,6 +10,7 @@ use std::{
     ops::Deref,
     ops::Range,
     path::PathBuf,
+    rc::Rc,
 };
 
 use bstr::ByteSlice;
@@ -27,7 +28,7 @@ use crate::{
     conversion::{
         ChewingEngine, ConversionEngine, ConvertCtx, Decoder, Interval, LatticeBuilder, Outcome,
         RuleFilter, Selection, SelectionKind, SimpleEngine, Symbol, full_width_symbol_input,
-        remote::{self, RemoteRequest},
+        remote::{self, GoogleEngine, RemoteConverter, RemoteRequest, RemoteStore},
         special_symbol_input,
     },
     dictionary::{CompositeDict, LookupStrategy, StringTable, WordId},
@@ -115,6 +116,10 @@ pub struct EditorOptions {
     pub auto_snapshot_selections: bool,
     pub auto_wrap_cursor: bool,
     pub keep_invalid_zhuyin: bool,
+    /// 使用 Google 引擎時，自訂詞是否優先於遠端結果。
+    pub remote_prefer_user_phrases: bool,
+    /// 暫停使用遠端，並忘記已經收到的結果。用於密碼等私密欄位。
+    pub remote_suspended: bool,
 }
 
 impl Default for EditorOptions {
@@ -140,6 +145,8 @@ impl Default for EditorOptions {
             auto_snapshot_selections: false,
             auto_wrap_cursor: false,
             keep_invalid_zhuyin: false,
+            remote_prefer_user_phrases: true,
+            remote_suspended: false,
         }
     }
 }
@@ -196,6 +203,7 @@ pub(crate) struct SharedState {
     com: CompositionEditor,
     syl: Box<dyn SyllableEditor>,
     conv: Box<dyn ConversionEngine>,
+    remote: Rc<RemoteStore>,
     string_table: StringTable,
     dict: CompositeDict,
     decoder: Decoder,
@@ -354,6 +362,7 @@ impl Editor {
                 com: CompositionEditor::default(),
                 syl: Box::new(Standard::new()),
                 conv,
+                remote: Rc::new(RemoteStore::new()),
                 string_table,
                 dict,
                 decoder,
@@ -415,6 +424,47 @@ impl Editor {
         self.shared.conv = engine;
         info!("Set conversion engine: {:?}", self.shared.conv);
     }
+    /// 設定 Google 引擎使用的傳輸層，`None` 代表只使用本機結果。
+    ///
+    /// 切換轉換引擎不會影響這個設定。
+    pub fn set_remote_converter(&mut self, converter: Option<Box<dyn RemoteConverter>>) {
+        self.shared.remote.set_converter(converter);
+    }
+    /// 是否有可以套用的遠端結果。不會改變顯示的內容。
+    ///
+    /// 選字中或以 Tab 切換結果時一律為假，避免使用者操作到一半內容改變。
+    pub fn remote_pending(&self) -> bool {
+        self.accepts_remote() && !self.is_empty() && self.shared.remote.pump()
+    }
+    /// 套用遠端結果，回傳顯示的內容是否改變。
+    ///
+    /// 只能在前端確定可以更新畫面時呼叫，否則送出的內容會與畫面不同。
+    pub fn apply_remote(&mut self) -> bool {
+        if !self.remote_pending() {
+            return false;
+        }
+        let before = self.display();
+        self.shared.remote.absorb();
+        // 左邊的用字改變後，右邊各段的前文也不同了
+        self.shared.request_remote();
+        before != self.display()
+    }
+    fn accepts_remote(&self) -> bool {
+        let state = self.state.as_ref() as &dyn Any;
+        self.shared.is_google()
+            && self.shared.nth_conversion == 0
+            && !state.is::<Selecting>()
+            && !state.is::<QuickSelect>()
+    }
+    /// 使用者的操作處理完後，送出還沒有結果的部分。
+    fn update_remote(&self) {
+        if self.shared.is_google() && self.is_empty() {
+            // 沒有組字內容，套用不會影響畫面
+            self.shared.remote.absorb();
+        } else if self.accepts_remote() {
+            self.shared.request_remote();
+        }
+    }
     pub fn clear(&mut self) {
         self.state = Box::new(Entering);
         self.shared.clear();
@@ -458,16 +508,29 @@ impl Editor {
                     decoder: self.shared.decoder.clone(),
                     rule_filter,
                 }),
-                ConversionEngineKind::FuzzyChewingEngine
-                | ConversionEngineKind::GoogleEngine => Box::new(ChewingEngine {
+                ConversionEngineKind::FuzzyChewingEngine => Box::new(ChewingEngine {
                     word_lattice_builder: LatticeBuilder {
                         strategy: LookupStrategy::FuzzyPartialPrefix,
                     },
                     decoder: self.shared.decoder.clone(),
                     rule_filter,
                 }),
+                ConversionEngineKind::GoogleEngine => Box::new(GoogleEngine::new(
+                    ChewingEngine {
+                        word_lattice_builder: LatticeBuilder {
+                            strategy: LookupStrategy::FuzzyPartialPrefix,
+                        },
+                        decoder: self.shared.decoder.clone(),
+                        rule_filter,
+                    },
+                    self.shared.remote.clone(),
+                )),
             }
         }
+        self.shared.remote.set_flags(
+            self.shared.options.remote_suspended,
+            self.shared.options.remote_prefer_user_phrases,
+        );
     }
     pub fn entering_syllable(&self) -> bool {
         !self.shared.syl.is_empty()
@@ -570,6 +633,7 @@ impl Editor {
             if self.shared.last_key_behavior == EditorKeyBehavior::Absorb {
                 self.shared.try_auto_commit();
             }
+            self.update_remote();
             if self.shared.last_key_behavior == EditorKeyBehavior::Bell {
                 bail!("Editor is not in selecting state");
             } else {
@@ -840,6 +904,79 @@ impl Editor {
 }
 
 impl SharedState {
+    fn is_google(&self) -> bool {
+        self.options.conversion_engine == ConversionEngineKind::GoogleEngine
+    }
+    fn request_remote(&self) {
+        let outcomes = self.hypotheses();
+        if let Some(best) = outcomes.first() {
+            self.remote.request_missing(&self.com, best);
+        }
+    }
+    /// 目前的符號與對應顯示的字。
+    fn shown_chars(&self) -> Option<(Vec<Symbol>, Vec<String>)> {
+        let outcomes = self.hypotheses();
+        let shown = outcomes.get(self.nth_conversion % outcomes.len().max(1))?;
+        let chars = remote::chars_of(shown, &self.com)?;
+        Some((self.com.symbols().to_vec(), chars))
+    }
+    /// 同 [`shown_chars`](Self::shown_chars)，但只在顯示的內容用到遠端結果時才有值。
+    ///
+    /// 沒有遠端結果時不可固定任何字，本機引擎要能依後面的輸入重新選字。
+    fn remote_chars(&self) -> Option<(Vec<Symbol>, Vec<String>)> {
+        if !self.is_google() || self.com.is_empty() {
+            return None;
+        }
+        self.shown_chars()
+            .filter(|(_, chars)| self.remote.is_used_by(&self.com, chars))
+    }
+    /// 在中間插入或刪除後，讓沒有變動的部分維持原本顯示的字。
+    ///
+    /// `symbols` 與 `chars` 為編輯之前的符號與顯示的字。在結尾繼續輸入時，
+    /// 快取會沿用最長的前綴，不需要處理。
+    fn hold_after_edit(&mut self, symbols: &[Symbol], chars: &[String]) {
+        let new = self.com.symbols();
+        let same = |pair: &(&Symbol, &Symbol)| pair.0 == pair.1;
+        let head = symbols.iter().zip(new).take_while(same).count();
+        if new.is_empty() || head == symbols.len() {
+            return;
+        }
+        let tail = symbols[head..]
+            .iter()
+            .rev()
+            .zip(new[head.min(new.len())..].iter().rev())
+            .take_while(same)
+            .count();
+        let Some((_, mut kept)) = self.shown_chars() else {
+            return;
+        };
+        let end = kept.len();
+        kept[..head].clone_from_slice(&chars[..head]);
+        kept[end - tail..].clone_from_slice(&chars[chars.len() - tail..]);
+        self.remote.hold_shown(&self.com, &kept);
+    }
+    /// 將目前顯示的詞全部固定，之後的轉換不會再改變。
+    fn freeze_displayed(&mut self) {
+        let intervals = self.conversion();
+        self.nth_conversion = 0;
+        for interval in intervals {
+            let range = interval.src.to_range();
+            if interval.is_abbrev_expansion()
+                || !self.com.symbols()[range.clone()]
+                    .iter()
+                    .all(Symbol::is_syllable)
+            {
+                continue;
+            }
+            let wid = self.string_table.intern(&interval.text);
+            self.com.select(Selection {
+                start: range.start,
+                end: range.end,
+                wid,
+                kind: SelectionKind::Manual,
+            });
+        }
+    }
     fn clear(&mut self) {
         self.last_key_behavior = EditorKeyBehavior::Absorb;
         self.com.clear();
@@ -876,6 +1013,11 @@ impl SharedState {
         self.conversion().into_iter()
     }
     fn snapshot_corrections(&mut self) {
+        if self.is_google() {
+            // 沒有固定的詞會重新轉換，而遠端結果不一定與顯示的相同
+            self.freeze_displayed();
+            return;
+        }
         let outcome = self.hypotheses();
         if outcome.is_empty() {
             return;
@@ -913,7 +1055,7 @@ impl SharedState {
         debug!("snapshot corrections: {:?}", &self.com);
     }
     fn snapshot(&mut self, flex: usize) {
-        if !self.options.auto_snapshot_selections {
+        if !self.options.auto_snapshot_selections || self.is_google() {
             return;
         }
         let mut should_skip = flex;
@@ -1024,6 +1166,7 @@ impl SharedState {
             }
 
             self.dict.user_dict.insert(syllables, wid);
+            self.remote.invalidate();
 
             let new_gen = self.dict.user_history.new_gen();
             self.dict
@@ -1044,6 +1187,7 @@ impl SharedState {
             self.dict.user_dict.ban(syllables, wid);
         }
         self.dict.user_history.remove(syllables, wid);
+        self.remote.invalidate();
         self.dirty_level += 1;
         Ok(())
     }
@@ -1119,12 +1263,18 @@ impl SharedState {
     }
     fn commit(&mut self) {
         self.commit_buffer.clear();
-        if self.nth_conversion != 0 {
+        if self.nth_conversion != 0 && !self.is_google() {
             self.snapshot_corrections();
         }
+        // Google 引擎直接送出目前顯示的那一筆，不重新轉換
         let intervals = self.conversion();
+        self.nth_conversion = 0;
         debug!("commit {}", self.com);
-        if !self.options.disable_auto_learn_phrase && self.options.auto_learn_user_history {
+        // 省略的聲調與一聲無法區分，Google 引擎的用字不可寫入學習紀錄
+        if !self.is_google()
+            && !self.options.disable_auto_learn_phrase
+            && self.options.auto_learn_user_history
+        {
             self.auto_learn(&intervals);
         }
         let output = intervals
@@ -1272,6 +1422,7 @@ impl Editor {
         }
 
         let orig_nth_conv = self.shared.nth_conversion;
+        let shown = self.shared.remote_chars();
         loop {
             match self.state.next(&mut self.shared, key_event) {
                 Transition::ToState(to_state) => {
@@ -1287,6 +1438,9 @@ impl Editor {
                     break;
                 }
             }
+        }
+        if let Some((symbols, chars)) = shown {
+            self.shared.hold_after_edit(&symbols, &chars);
         }
         // Short term fix for abbrev expansion.
         // To support this properly we need to allow different
@@ -1347,6 +1501,7 @@ impl Editor {
             let _ = self.flush();
             self.shared.dirty_level = 0;
         }
+        self.update_remote();
         self.shared.last_key_behavior
     }
 }

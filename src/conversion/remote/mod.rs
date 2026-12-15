@@ -8,7 +8,11 @@
 use std::fmt::Debug;
 
 pub use self::pinyin::to_pinyin;
-pub(crate) use self::{engine::GoogleEngine, merge::merge, store::RemoteStore};
+pub(crate) use self::{
+    engine::GoogleEngine,
+    merge::{chars_of, merge},
+    store::RemoteStore,
+};
 
 mod engine;
 mod merge;
