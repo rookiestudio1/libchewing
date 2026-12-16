@@ -19,7 +19,10 @@ What's New in libchewing 0.14.0 (unreleased)
     they are not available. Tones can be omitted.
   - editor: new option `instant_candidates` that keeps the bopomofo in the
     pre-edit buffer and lists candidates while typing. New API `instant_view`,
-    `instant_final_text`, and `finish_entering_syllable` support it.
+    `instant_final_text`, and `finish_entering_syllable` support it. On layouts
+    with the standard arrangement, the keys are read as English words as well.
+    New API `accepts_english_letters` tells frontends to pass Shift and a letter
+    through. The word list is from SCOWL.
 
 * Changes
   - BREAKING: dict: support for auto migration from the legacy

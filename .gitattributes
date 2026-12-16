@@ -1,3 +1,4 @@
 /tests/data/default-test.txt binary
 /src/editor/data/english.txt text eol=lf
 /src/editor/data/english_extra.txt text eol=lf
+/examples/instant_eval_english.txt text eol=lf
