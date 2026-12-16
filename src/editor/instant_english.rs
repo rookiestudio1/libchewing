@@ -1,0 +1,366 @@
+//! 即時候選模式中的英文。
+//!
+//! 組字區一律以注音保存，英文只是相同按鍵的另一種讀法。同一個音節內的順序固定，
+//! 所以可以由注音還原使用者打的字母，再決定哪些部分應該當成英文。
+
+use std::{collections::BTreeSet, ops::Range};
+
+use super::{
+    CharacterForm, SharedState, english,
+    english_split::{Cell, Lexicon, Reading, split, whole_word},
+    instant::Entry,
+    press_toneless,
+    zhuyin_layout::KeyBehavior,
+};
+use crate::{
+    conversion::{Composition, Symbol, full_width_symbol_input},
+    input::KeyboardEvent,
+    zhuyin::{Bopomofo, Syllable},
+};
+
+/// 一格的來源，用來重新組成音節。
+#[derive(Debug, Clone)]
+enum Source {
+    Key(KeyboardEvent),
+    Symbol(Symbol),
+}
+
+/// 組字區中的一段內容還原成使用者的按鍵。
+#[derive(Debug, Default)]
+pub(super) struct Typed {
+    cells: Vec<Cell>,
+    sources: Vec<Source>,
+    /// 按空白鍵之後第一格的位置。
+    breaks: BTreeSet<usize>,
+}
+
+/// 把一部分按鍵當成英文之後的組字內容。
+#[derive(Debug, Clone, Default)]
+pub(super) struct Mixed {
+    /// 哪些格當成英文。
+    pub(super) english: Vec<Range<usize>>,
+    /// 未確認的內容，一個英文字是一個文字符號。
+    pub(super) symbols: Vec<Symbol>,
+    /// 按空白鍵的位置，以 `symbols` 的索引表示。
+    pub(super) breaks: BTreeSet<usize>,
+}
+
+/// 含英文的候選。
+#[derive(Debug, Default)]
+pub(super) struct EnglishEntries {
+    /// 切出英文的整句。
+    sentence: Option<Entry>,
+    /// 句首的英文字，後面還有其他內容。
+    leading: Option<Entry>,
+    /// 全部內容當成一個英文字。
+    whole: Option<Entry>,
+    /// `whole` 是已知的字，排在中文整句之後。
+    whole_is_known: bool,
+}
+
+struct BuiltIn;
+
+impl Lexicon for BuiltIn {
+    fn is_word(&self, text: &str) -> bool {
+        english::is_word(text)
+    }
+    fn is_prefix(&self, text: &str) -> bool {
+        english::is_prefix(text)
+    }
+    fn is_chosen(&self, _text: &str) -> bool {
+        false
+    }
+}
+
+impl Typed {
+    fn slice(&self, range: Range<usize>) -> Typed {
+        Typed {
+            cells: self.cells[range.clone()].to_vec(),
+            sources: self.sources[range.clone()].to_vec(),
+            breaks: self
+                .breaks
+                .range(range.clone())
+                .map(|at| at - range.start)
+                .collect(),
+        }
+    }
+    /// 範圍內的英文字母。
+    fn text(&self, range: Range<usize>) -> String {
+        let letters = self.cells[range].iter().filter_map(|cell| match cell {
+            Cell::Letter(ch) => Some(*ch),
+            Cell::Key | Cell::Text => None,
+        });
+        letters.collect()
+    }
+}
+
+/// 符號中的英文字母，全形視為半形。含有其他文字時回傳 `None`。
+fn ascii_letters(text: &str) -> Option<Vec<char>> {
+    let letter = |ch: char| {
+        let ch = match ch {
+            'Ａ'..='Ｚ' | 'ａ'..='ｚ' => char::from_u32(ch as u32 - 0xFEE0)?,
+            _ => ch,
+        };
+        ch.is_ascii_alphabetic().then_some(ch)
+    };
+    text.chars().map(letter).collect()
+}
+
+fn bopomofos(syl: Syllable) -> impl Iterator<Item = Bopomofo> {
+    [syl.initial(), syl.medial(), syl.rime(), syl.tone()]
+        .into_iter()
+        .flatten()
+}
+
+impl SharedState {
+    /// 記住注音符號是由哪個鍵輸入的。鍵盤排列可能不是 QWERTY，所以只能從按鍵得知。
+    pub(super) fn remember_key(&mut self, ev: KeyboardEvent) {
+        if ev.has_modifiers() {
+            return;
+        }
+        let mut syl = self.syl.clone();
+        syl.clear();
+        if syl.key_press(ev) == KeyBehavior::KeyError {
+            return;
+        }
+        let mut symbols = bopomofos(syl.read());
+        if let (Some(symbol), None) = (symbols.next(), symbols.next()) {
+            self.typed_keys.insert(symbol, ev);
+        }
+    }
+    /// 把 `symbols` 還原成按鍵，`from` 為第一個符號在組字區中的位置。
+    ///
+    /// 鍵盤不支援英文，或有不是從鍵盤輸入的注音時回傳 `None`。
+    pub(super) fn typed(&self, symbols: &[Symbol], from: usize) -> Option<Typed> {
+        if !self.syl.supports_english() {
+            return None;
+        }
+        let mut typed = Typed::default();
+        for (at, symbol) in (from..).zip(symbols) {
+            if self.instant.breaks.contains(&at) {
+                typed.breaks.insert(typed.cells.len());
+            }
+            match symbol {
+                Symbol::Syllable(syl) => {
+                    for symbol in bopomofos(*syl) {
+                        let ev = *self.typed_keys.get(&symbol)?;
+                        typed.cells.push(if ev.ksym.is_atoz() {
+                            Cell::Letter(ev.ksym.to_unicode().to_ascii_lowercase())
+                        } else {
+                            Cell::Key
+                        });
+                        typed.sources.push(Source::Key(ev));
+                    }
+                }
+                Symbol::Grapheme(text) => match ascii_letters(text) {
+                    Some(letters) => {
+                        // 兩個字母以上的符號是確認過的英文字，復原時要變回按鍵
+                        let was_typed = letters.len() > 1;
+                        for ch in letters {
+                            typed.cells.push(Cell::Letter(ch));
+                            typed.sources.push(match self.key_of_letter(ch) {
+                                Some(ev) if was_typed => Source::Key(ev),
+                                _ => Source::Symbol(self.letter_symbol(ch)),
+                            });
+                        }
+                    }
+                    None => {
+                        typed.cells.push(Cell::Text);
+                        typed.sources.push(Source::Symbol(symbol.clone()));
+                    }
+                },
+            }
+        }
+        if self.instant.breaks.contains(&(from + symbols.len())) {
+            typed.breaks.insert(typed.cells.len());
+        }
+        Some(typed)
+    }
+    /// 輸入這個小寫字母的注音鍵。大寫字母不是由注音鍵輸入的。
+    fn key_of_letter(&self, letter: char) -> Option<KeyboardEvent> {
+        let mut keys = self.typed_keys.values();
+        keys.find(|ev| ev.ksym.to_unicode() == letter).copied()
+    }
+    fn letter_symbol(&self, letter: char) -> Symbol {
+        Symbol::Grapheme(self.in_current_form(&letter.to_string()))
+    }
+    /// 依目前的全形或半形模式轉換英文。
+    fn in_current_form(&self, text: &str) -> String {
+        match self.options.character_form {
+            CharacterForm::Halfwidth => text.to_owned(),
+            CharacterForm::Fullwidth => text.chars().map(full_width_symbol_input).collect(),
+        }
+    }
+    /// 把 `english` 當成英文，其餘的按鍵重新組成音節。
+    pub(super) fn mix(&self, typed: &Typed, english: &[Range<usize>]) -> Mixed {
+        let mut out = Mixed {
+            english: english.to_vec(),
+            ..Mixed::default()
+        };
+        let mut syl = self.syl.clone();
+        syl.clear();
+        let flush = |syl: &mut dyn super::SyllableEditor, symbols: &mut Vec<Symbol>| {
+            let rest = syl.read();
+            syl.clear();
+            if self.is_known_syllable(rest) {
+                symbols.push(Symbol::from(rest));
+            } else {
+                let chars = rest.to_string();
+                symbols.extend(chars.chars().map(|ch| Symbol::Grapheme(ch.to_string())));
+            }
+        };
+        let mut words = english.iter().peekable();
+        let mut after_word = false;
+        let mut at = 0;
+        while at < typed.cells.len() {
+            let is_break = typed.breaks.contains(&at);
+            if is_break {
+                flush(&mut *syl, &mut out.symbols);
+                out.breaks.insert(out.symbols.len());
+            }
+            if let Some(word) = words.next_if(|word| word.start == at) {
+                flush(&mut *syl, &mut out.symbols);
+                if after_word && is_break {
+                    let space = self.in_current_form(" ");
+                    out.symbols.push(Symbol::Grapheme(space));
+                }
+                let text = self.in_current_form(&typed.text(word.clone()));
+                out.symbols.push(Symbol::Grapheme(text));
+                after_word = true;
+                at = word.end;
+                continue;
+            }
+            after_word = false;
+            match &typed.sources[at] {
+                Source::Symbol(symbol) => {
+                    flush(&mut *syl, &mut out.symbols);
+                    out.symbols.push(symbol.clone());
+                }
+                Source::Key(ev) => {
+                    let known = |syl| self.is_known_syllable(syl);
+                    match press_toneless(&mut *syl, *ev, &known) {
+                        KeyBehavior::Absorb => {}
+                        KeyBehavior::Fuzzy(done) => out.symbols.push(Symbol::from(done)),
+                        KeyBehavior::Commit => flush(&mut *syl, &mut out.symbols),
+                        _ => {
+                            flush(&mut *syl, &mut out.symbols);
+                            syl.key_press(*ev);
+                        }
+                    }
+                }
+            }
+            at += 1;
+        }
+        flush(&mut *syl, &mut out.symbols);
+        if typed.breaks.contains(&typed.cells.len()) {
+            out.breaks.insert(out.symbols.len());
+        }
+        out
+    }
+    /// 這段按鍵當成中文時有多合理。
+    fn reading(&self, typed: &Typed, range: Range<usize>) -> Reading {
+        let symbols = self.mix(&typed.slice(range), &[]).symbols;
+        let mut com = Composition::new();
+        for symbol in &symbols {
+            com.push(symbol.clone());
+        }
+        if self.convert_from(&com, 0).len() == 1 {
+            return Reading::SingleWord;
+        }
+        let is_complete = |symbol: &Symbol| {
+            let syl = symbol.to_syllable();
+            syl.is_some_and(|syl| syl.has_medial() || syl.has_rime())
+        };
+        if symbols.iter().all(is_complete) {
+            Reading::Complete
+        } else {
+            Reading::Loose
+        }
+    }
+    /// `full` 中從 `from` 開始的內容，有哪些含英文的候選。
+    pub(super) fn english_entries(&mut self, full: &Composition, from: usize) -> EnglishEntries {
+        let mut found = EnglishEntries::default();
+        let Some(typed) = self.typed(&full.symbols()[from..], from) else {
+            return found;
+        };
+        if !typed.cells.iter().any(|it| matches!(it, Cell::Letter(_))) {
+            return found;
+        }
+        let words = split(&typed.cells, &typed.breaks, &BuiltIn, &|range| {
+            self.reading(&typed, range)
+        });
+        let len = typed.cells.len();
+        if let Some(first) = words.first() {
+            found.sentence = self.english_entry(full, from, &typed, &words);
+            if first.start == 0 && first.end < len {
+                found.leading = self
+                    .english_entry(full, from, &typed, std::slice::from_ref(first))
+                    .map(|mut entry| {
+                        entry.pieces.truncate(1);
+                        entry.text.clone_from(&entry.pieces[0].1);
+                        entry
+                    });
+            }
+        }
+        if let Some(text) = whole_word(&typed.cells, &typed.breaks) {
+            found.whole_is_known =
+                BuiltIn.is_word(&text) || text.starts_with(|ch: char| ch.is_ascii_uppercase());
+            found.whole = self.english_entry(full, from, &typed, std::slice::from_ref(&(0..len)));
+        }
+        found
+    }
+    /// 把 `words` 當成英文的整句。
+    fn english_entry(
+        &mut self,
+        full: &Composition,
+        from: usize,
+        typed: &Typed,
+        words: &[Range<usize>],
+    ) -> Option<Entry> {
+        let mixed = self.mix(typed, words);
+        let mut com = full.clone();
+        while com.len() > from {
+            com.remove(com.len() - 1);
+        }
+        for symbol in &mixed.symbols {
+            if let Symbol::Grapheme(text) = symbol {
+                // 不在字串表中的符號無法轉換
+                self.string_table.intern(text);
+            }
+            com.push(symbol.clone());
+        }
+        let pieces = self.convert_from(&com, from);
+        (!pieces.is_empty()).then(|| Entry {
+            text: pieces.iter().map(|(_, text)| &**text).collect(),
+            pieces,
+            mixed: Some(mixed),
+        })
+    }
+}
+
+impl EnglishEntries {
+    /// 加入中文的候選，文字相同的只留下較前面的。
+    pub(super) fn merge_into(self, entries: &mut Vec<Entry>, per_page: usize) {
+        // 第 0 筆獨佔一列，所以第一頁最後一個的索引就是每頁的個數
+        let last_on_page = per_page.max(1);
+        let whole_at = if self.whole_is_known && self.sentence.is_none() {
+            1
+        } else {
+            last_on_page
+        };
+        if let Some(entry) = self.leading {
+            entries.insert(entries.len().min(1), entry);
+        }
+        if let Some(entry) = self.sentence {
+            entries.insert(0, entry);
+        }
+        // 先移除重複的，最後一個的位置才正確
+        let mut seen = std::collections::HashSet::new();
+        entries.retain(|entry| seen.insert(entry.text.clone()));
+        if let Some(entry) = self.whole
+            && seen.insert(entry.text.clone())
+        {
+            entries.insert(entries.len().min(whole_at), entry);
+        }
+    }
+}

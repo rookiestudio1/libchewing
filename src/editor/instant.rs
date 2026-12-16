@@ -1,12 +1,15 @@
 //! 即時候選：組字區顯示注音，並隨時列出整句與開頭的詞供使用者逐詞確認。
 
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{BTreeSet, HashSet},
+    ops::Range,
+};
 
 use bstr::ByteSlice;
 
 use super::{
-    ConversionEngineKind, EditorKeyBehavior, LanguageMode, SharedState, Transition,
-    zhuyin_layout::KeyBehavior,
+    CharacterForm, ConversionEngineKind, EditorKeyBehavior, LanguageMode, SharedState, Transition,
+    instant_english::Mixed, zhuyin_layout::KeyBehavior,
 };
 use crate::{
     conversion::{Composition, ConvertCtx, DecoderCtx, Selection, SelectionKind, Symbol},
@@ -42,10 +45,13 @@ pub struct InstantView {
 ///
 /// 只由 `Entering` 呼叫。這個模式沒有自己的狀態，未完成的音節只看注音緩衝區。
 pub(super) fn next(shared: &mut SharedState, ev: KeyboardEvent) -> Option<Transition> {
+    let chinese = shared.options.language_mode == LanguageMode::Chinese;
+    if chinese {
+        shared.remember_key(ev);
+    }
     if shared.com.is_empty() && shared.syl.is_empty() {
         return None;
     }
-    let chinese = shared.options.language_mode == LanguageMode::Chinese;
     let behavior = match ev.ksym {
         SYM_LEFT => shared.move_highlight(Move::Prev),
         SYM_RIGHT => shared.move_highlight(Move::Next),
@@ -175,6 +181,8 @@ pub(crate) struct Confirmed {
 pub(crate) struct Entry {
     pub(crate) text: String,
     pub(crate) pieces: Vec<(Range<usize>, String)>,
+    /// 含英文時的組字內容，`pieces` 的位置以它為準。
+    pub(super) mixed: Option<Mixed>,
 }
 
 #[derive(Debug, Default)]
@@ -183,6 +191,8 @@ pub(crate) struct InstantState {
     /// 第 0 筆為整句，其餘為開頭的詞。
     pub(crate) entries: Vec<Entry>,
     pub(crate) highlight: usize,
+    /// 按空白鍵的位置，也就是當時組字區的長度。英文字不會跨過這些位置。
+    pub(super) breaks: BTreeSet<usize>,
     computed_for: Option<Content>,
 }
 
@@ -194,6 +204,8 @@ struct Content {
     symbols: Vec<Symbol>,
     selections: Vec<Selection>,
     from: usize,
+    breaks: BTreeSet<usize>,
+    form: CharacterForm,
 }
 
 impl InstantState {
@@ -237,16 +249,14 @@ impl SharedState {
     }
     /// 以空白鍵結束音節。沒有未完成的音節時不做事，也不插入空格。
     fn end_syllable(&mut self) -> EditorKeyBehavior {
-        if self.syl.is_empty() {
-            return EditorKeyBehavior::Absorb;
+        if !self.syl.is_empty() {
+            let Some(syl) = self.finish_syllable() else {
+                return EditorKeyBehavior::Bell;
+            };
+            self.com.insert(Symbol::from(syl));
         }
-        match self.finish_syllable() {
-            Some(syl) => {
-                self.com.insert(Symbol::from(syl));
-                EditorKeyBehavior::Absorb
-            }
-            None => EditorKeyBehavior::Bell,
-        }
+        self.instant.breaks.insert(self.com.len());
+        EditorKeyBehavior::Absorb
     }
     /// 輸入其他內容之前結束未完成的音節。不成立時把注音符號當成文字留下。
     pub(crate) fn settle_syllable(&mut self) {
@@ -279,6 +289,8 @@ impl SharedState {
                 self.com.remove_selections(last.span);
             }
         }
+        let len = self.com.len();
+        self.instant.breaks.retain(|at| *at <= len);
         EditorKeyBehavior::Absorb
     }
     /// 把最後 `len` 個字加入自訂詞，不受加詞方向影響，因為游標固定在最後。
@@ -517,6 +529,11 @@ impl SharedState {
             return;
         }
         self.com.remove_front(sent);
+        let breaks = std::mem::take(&mut self.instant.breaks);
+        self.instant.breaks = breaks
+            .iter()
+            .filter_map(|at| at.checked_sub(sent))
+            .collect();
         for confirmed in &mut self.instant.confirmed {
             confirmed.span = confirmed.span.start - sent..confirmed.span.end - sent;
         }
@@ -553,14 +570,25 @@ impl SharedState {
             preedit.push_str(text);
             after_syllable = is_syllable;
         };
-        for sym in self.com.symbols().iter().skip(self.instant.from()) {
+        let mixed = self
+            .instant
+            .entries
+            .first()
+            .and_then(|it| it.mixed.as_ref());
+        let unconfirmed = match mixed {
+            Some(mixed) => &mixed.symbols,
+            None => &self.com.symbols()[self.instant.from()..],
+        };
+        for sym in unconfirmed {
             match sym {
                 Symbol::Syllable(syl) => push(&syl.to_string(), true),
                 Symbol::Grapheme(text) => push(text, false),
             }
         }
-        if !self.syl.is_empty() {
-            push(&self.syl.read().to_string(), true);
+        // 含英文的內容已經包含未完成的音節，除非它不成立
+        let pending = self.syl.read();
+        if !pending.is_empty() && (mixed.is_none() || !self.is_known_syllable(pending)) {
+            push(&pending.to_string(), true);
         }
         let entries: &[Entry] = if selecting {
             &[]
@@ -605,12 +633,27 @@ impl SharedState {
             symbols: full.symbols().to_vec(),
             selections: full.selections().to_vec(),
             from: self.instant.from(),
+            breaks: self.instant.breaks.clone(),
+            form: self.options.character_form,
         };
-        if self.instant.computed_for.as_ref() == Some(&content) {
+        let before = self.instant.computed_for.as_ref();
+        if before == Some(&content) {
             return;
         }
-        self.instant.entries = self.compute_entries(&full, content.from);
-        self.instant.highlight = 0;
+        let same_symbols = before.is_some_and(|before| {
+            before.symbols == content.symbols
+                && before.selections == content.selections
+                && before.from == content.from
+        });
+        let mut entries = self.compute_entries(&full, content.from);
+        self.english_entries(&full, content.from)
+            .merge_into(&mut entries, self.options.candidates_per_page);
+        let texts = |entries: &[Entry]| entries.iter().map(|e| e.text.clone()).collect::<Vec<_>>();
+        // 只是按了空白鍵而候選沒有改變時，反白也不變
+        if !same_symbols || texts(&entries) != texts(&self.instant.entries) {
+            self.instant.highlight = 0;
+        }
+        self.instant.entries = entries;
         self.instant.computed_for = Some(content);
     }
     /// 未確認內容最前面的標點與英數沒有其他選擇，直接視為已確認。
@@ -636,18 +679,19 @@ impl SharedState {
         }
         full
     }
-    fn compute_entries(&self, full: &Composition, from: usize) -> Vec<Entry> {
-        if from >= full.len() {
-            return vec![];
-        }
+    /// 最好的轉換結果中，從 `from` 開始的詞與位置。
+    pub(super) fn convert_from(
+        &self,
+        com: &Composition,
+        from: usize,
+    ) -> Vec<(Range<usize>, String)> {
         let ctx = ConvertCtx {
             dict: &self.dict,
             string_table: &self.string_table,
         };
         // 已確認的詞在組字區中有選字，詞界不會跨過 `from`
-        let pieces: Vec<_> = self
-            .conv
-            .convert(ctx, full)
+        self.conv
+            .convert(ctx, com)
             .into_iter()
             .next()
             .map(|best| best.intervals)
@@ -655,13 +699,20 @@ impl SharedState {
             .into_iter()
             .filter(|it| it.src.start >= from)
             .map(|it| (it.src.to_range(), it.text.into_string()))
-            .collect();
+            .collect()
+    }
+    fn compute_entries(&self, full: &Composition, from: usize) -> Vec<Entry> {
+        if from >= full.len() {
+            return vec![];
+        }
+        let pieces = self.convert_from(full, from);
         if pieces.is_empty() {
             return vec![];
         }
         let sentence = Entry {
             text: pieces.iter().map(|(_, text)| &**text).collect(),
             pieces,
+            mixed: None,
         };
         let mut seen = HashSet::from([sentence.text.clone()]);
         let mut entries = vec![sentence];
@@ -691,6 +742,7 @@ impl SharedState {
                     entries.push(Entry {
                         text: text.clone(),
                         pieces: vec![(from..from + len, text)],
+                        mixed: None,
                     });
                 }
             }

@@ -3,6 +3,7 @@
 use std::{
     any::Any,
     cmp::{max, min},
+    collections::HashMap,
     fmt::Debug,
     fs::{self, File},
     hash::{BuildHasher, Hasher, RandomState},
@@ -17,9 +18,7 @@ use bstr::ByteSlice;
 use log::{debug, error, info, warn};
 use scoped_error::{ErrorExt, bail, expect_error, impl_context_error};
 
-pub use self::{
-    abbrev::AbbrevTable, instant::InstantView, selection::symbol::SymbolSelector,
-};
+pub use self::{abbrev::AbbrevTable, instant::InstantView, selection::symbol::SymbolSelector};
 use self::{
     composition_editor::CompositionEditor,
     instant::InstantState,
@@ -52,14 +51,17 @@ pub mod action;
 mod composition_editor;
 mod english;
 mod english_split;
-pub mod keybind;
-mod selection;
-pub mod zhuyin_layout;
+#[cfg(test)]
+mod english_tests;
 #[cfg(test)]
 mod google_tests;
 mod instant;
+mod instant_english;
 #[cfg(test)]
 mod instant_tests;
+pub mod keybind;
+mod selection;
+pub mod zhuyin_layout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LanguageMode {
@@ -170,6 +172,33 @@ impl Default for EditorOptions {
     }
 }
 
+/// 可省略聲調的注音按鍵處理。`known` 判斷詞庫中是否有以某個音節開頭的字。
+///
+/// 無法接續，或接上之後不是任何既有音節的開頭時就切開。切不出有效音節時
+/// 維持原狀，避免使用者打的注音無聲消失。
+fn press_toneless(
+    syl: &mut dyn SyllableEditor,
+    ev: KeyboardEvent,
+    known: &dyn Fn(Syllable) -> bool,
+) -> KeyBehavior {
+    if !syl.supports_toneless() || syl.is_empty() {
+        return syl.key_press(ev);
+    }
+    let mut merged = syl.clone();
+    let splits = syl.starts_new_syllable(ev)
+        || merged.key_press(ev) == KeyBehavior::Absorb && !known(merged.read());
+    if !splits {
+        return syl.key_press(ev);
+    }
+    let current = syl.read();
+    if !known(current) {
+        return KeyBehavior::NoWord;
+    }
+    syl.clear();
+    syl.key_press(ev);
+    KeyBehavior::Fuzzy(current)
+}
+
 /// The internal state of the editor.
 trait State: Any + Debug {
     /// Transits the state to next state with the key event.
@@ -242,6 +271,8 @@ pub(crate) struct SharedState {
     keybindings: Vec<Keybinding>,
     sym_sel: SymbolSelector,
     instant: InstantState,
+    /// 每個注音符號是由哪個鍵輸入的。
+    typed_keys: HashMap<Bopomofo, KeyboardEvent>,
     options: EditorOptions,
     last_key_behavior: EditorKeyBehavior,
 
@@ -397,6 +428,7 @@ impl Editor {
                 remote: Rc::new(RemoteStore::new()),
                 remote_blocked: false,
                 instant: InstantState::default(),
+                typed_keys: HashMap::new(),
                 string_table,
                 dict,
                 decoder,
@@ -453,6 +485,7 @@ impl Editor {
     pub fn set_syllable_editor(&mut self, syl: Box<dyn SyllableEditor>) {
         let was_instant = self.shared.instant_active();
         self.shared.syl = syl;
+        self.shared.typed_keys.clear();
         self.after_mode_change(was_instant);
         info!("Set syllable editor: {}", self.shared.syl);
     }
@@ -1401,27 +1434,11 @@ impl SharedState {
                 .is_empty()
     }
     /// Google 引擎的注音按鍵處理，可省略聲調。
-    ///
-    /// 無法接續，或接上之後不是任何既有音節的開頭時就切開。切不出有效音節時
-    /// 維持原狀，避免使用者打的注音無聲消失。
     fn google_key_press(&mut self, ev: KeyboardEvent) -> KeyBehavior {
-        if !self.syl.supports_toneless() || self.syl.is_empty() {
-            return self.syl.key_press(ev);
-        }
-        let mut merged = self.syl.clone();
-        let splits = self.syl.starts_new_syllable(ev)
-            || merged.key_press(ev) == KeyBehavior::Absorb
-                && !self.is_known_syllable(merged.read());
-        if !splits {
-            return self.syl.key_press(ev);
-        }
-        let current = self.syl.read();
-        if !self.is_known_syllable(current) {
-            return KeyBehavior::NoWord;
-        }
-        self.syl.clear();
-        self.syl.key_press(ev);
-        KeyBehavior::Fuzzy(current)
+        let mut syl = self.syl.clone();
+        let behavior = press_toneless(&mut *syl, ev, &|syl| self.is_known_syllable(syl));
+        self.syl = syl;
+        behavior
     }
     /// 以空白鍵結束目前的音節並清空注音。查無此音時保留注音並回傳 `None`。
     fn finish_syllable(&mut self) -> Option<Syllable> {
@@ -1506,11 +1523,8 @@ impl SharedState {
         self.com.remove_front(remove);
         if let Some(shown) = shown {
             // 左邊的字已經送出，剩下的字維持原樣
-            self.remote.keep_shown(
-                &self.com,
-                &shown.chars[remove..],
-                &shown.covered[remove..],
-            );
+            self.remote
+                .keep_shown(&self.com, &shown.chars[remove..], &shown.covered[remove..]);
         }
         debug!(
             "buffer has {} symbols left after auto commit",
@@ -1631,10 +1645,7 @@ impl Editor {
             self.shared.commit_buffer.clear();
         }
 
-        if self.shared.is_google()
-            && self.shared.nth_conversion != 0
-            && key_event.ksym != SYM_TAB
-        {
+        if self.shared.is_google() && self.shared.nth_conversion != 0 && key_event.ksym != SYM_TAB {
             // 必須在處理按鍵之前固定，否則刪除等操作會先改變其他字
             self.shared.freeze_displayed();
         }

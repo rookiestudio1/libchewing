@@ -110,6 +110,10 @@ impl SyllableEditor for Standard {
         true
     }
 
+    fn supports_english(&self) -> bool {
+        true
+    }
+
     fn is_empty(&self) -> bool {
         self.syllable.is_empty()
     }

@@ -232,6 +232,12 @@ pub trait SyllableEditor: Display + Debug {
     fn supports_toneless(&self) -> bool {
         false
     }
+    /// 是否能由注音還原使用者打的英文字母，供中英混打使用。
+    ///
+    /// 每個英文字母都必須對應聲母、介音或韻母。字母是聲調鍵時，打在音節開頭會遺失。
+    fn supports_english(&self) -> bool {
+        false
+    }
     /// 以 `syl` 取代目前的內容，讓使用者可以繼續修改。
     ///
     /// 不支援時不改變內容並回傳 `false`。

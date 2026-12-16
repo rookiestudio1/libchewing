@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// 開啟即時候選的編輯器；`user_words` 為自訂詞（詞, 注音）。
-fn instant_editor(entries: &[(&str, &str)], user_words: &[(&str, &str)]) -> Editor {
+pub(super) fn instant_editor(entries: &[(&str, &str)], user_words: &[(&str, &str)]) -> Editor {
     let (mut string_table, static_dict) = words(entries);
     let mut user_dict = UserDict::new();
     for (word, zhuyin) in user_words {
@@ -153,7 +153,7 @@ fn highlight_resets_only_when_content_changes() {
 }
 
 /// 逐鍵輸入，`' '` 為空白鍵。回傳最後一鍵的結果。
-fn type_keys(ed: &mut Editor, keys: &str) -> EditorKeyBehavior {
+pub(super) fn type_keys(ed: &mut Editor, keys: &str) -> EditorKeyBehavior {
     for key in keys.bytes() {
         ed.process_keyevent(map_ascii(&QWERTY_MAP, key));
     }
@@ -161,25 +161,25 @@ fn type_keys(ed: &mut Editor, keys: &str) -> EditorKeyBehavior {
 }
 
 /// 按下不會產生文字的鍵。
-fn press(ed: &mut Editor, ksym: Keysym) -> EditorKeyBehavior {
+pub(super) fn press(ed: &mut Editor, ksym: Keysym) -> EditorKeyBehavior {
     ed.process_keyevent(KeyboardEvent::builder().ksym(ksym).build())
 }
 
-fn view(ed: &Editor) -> InstantView {
+pub(super) fn view(ed: &Editor) -> InstantView {
     ed.instant_view().expect("即時候選應該有作用")
 }
 
-fn preedit(ed: &Editor) -> String {
+pub(super) fn preedit(ed: &Editor) -> String {
     view(ed).preedit
 }
 
-fn highlight_text(ed: &Editor) -> String {
+pub(super) fn highlight_text(ed: &Editor) -> String {
     let view = view(ed);
     view.items[view.highlighted].clone()
 }
 
 /// 以 → 移到指定的候選。
-fn move_to(ed: &mut Editor, text: &str) {
+pub(super) fn move_to(ed: &mut Editor, text: &str) {
     while highlight_text(ed) != text {
         let before = view(ed);
         press(ed, SYM_RIGHT);
