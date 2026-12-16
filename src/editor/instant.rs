@@ -187,11 +187,12 @@ pub(crate) struct InstantState {
 }
 
 /// 決定候選的內容，沒有改變就不需要重新計算。
+///
+/// `symbols` 包含未完成的音節，所以只是結束音節時候選與反白都不變。
 #[derive(Debug, PartialEq)]
 struct Content {
     symbols: Vec<Symbol>,
     selections: Vec<Selection>,
-    pending: Syllable,
     from: usize,
 }
 
@@ -445,7 +446,8 @@ impl SharedState {
     pub(crate) fn confirm_instant(&mut self) -> EditorKeyBehavior {
         let from = self.instant.from();
         let Some(entry) = self.instant.entries.get(self.instant.highlight).cloned() else {
-            if self.syl.is_empty() && from > 0 {
+            // 後面還有內容時不可只送出前半段
+            if self.syl.is_empty() && from > 0 && from == self.com.len() {
                 return self.commit_text(self.confirmed_text());
             }
             return EditorKeyBehavior::Bell;
@@ -598,16 +600,15 @@ impl SharedState {
     /// 內容有變時重新計算候選，並把反白移回第一個。
     pub(crate) fn refresh_instant(&mut self) {
         self.confirm_leading_symbols();
+        let full = self.with_pending_syllable();
         let content = Content {
-            symbols: self.com.symbols().to_vec(),
-            selections: self.com.selections().to_vec(),
-            pending: self.syl.read(),
+            symbols: full.symbols().to_vec(),
+            selections: full.selections().to_vec(),
             from: self.instant.from(),
         };
         if self.instant.computed_for.as_ref() == Some(&content) {
             return;
         }
-        let full = self.with_pending_syllable();
         self.instant.entries = self.compute_entries(&full, content.from);
         self.instant.highlight = 0;
         self.instant.computed_for = Some(content);

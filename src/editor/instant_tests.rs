@@ -812,3 +812,64 @@ fn random_keys_keep_invariants() {
         }
     }
 }
+
+#[test]
+fn added_phrase_is_saved_to_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ed = instant_editor(CHINA, &[]);
+    ed.shared.user_datadir = Some(dir.path().to_owned());
+    type_keys(&mut ed, "5eb");
+    let sentence = highlight_text(&ed);
+    assert_eq!(EditorKeyBehavior::Absorb, add_phrase(&mut ed, 3));
+    // 前端切換視窗時會從磁碟重新載入
+    let saved = std::fs::read_to_string(dir.path().join("user_dict.csv")).unwrap();
+    assert!(saved.contains(&sentence), "{saved}");
+}
+
+#[test]
+fn symbol_menu_cannot_select_words() {
+    let mut ed = instant_editor(CHINA, &[]);
+    type_keys(&mut ed, "5e");
+    move_to(&mut ed, "中");
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("中ㄍ", preedit(&ed));
+    type_keys(&mut ed, "`");
+    let menu = ed.all_candidates().unwrap();
+    for key in ["j", "k"] {
+        assert_eq!(EditorKeyBehavior::Bell, type_keys(&mut ed, key));
+        assert_eq!(menu, ed.all_candidates().unwrap());
+    }
+    press(&mut ed, SYM_ESC);
+    let rest = highlight_text(&ed);
+    press(&mut ed, SYM_RETURN);
+    assert_eq!(format!("中{rest}"), ed.display_commit());
+}
+
+#[test]
+fn enter_never_drops_unconfirmed_input() {
+    let mut ed = instant_editor(CHINA, &[]);
+    type_keys(&mut ed, "5e ");
+    move_to(&mut ed, "中");
+    press(&mut ed, SYM_RETURN);
+    // 無論什麼原因沒有候選，都不可只送出前半段
+    ed.shared.instant.entries.clear();
+    assert_eq!(EditorKeyBehavior::Bell, ed.shared.confirm_instant());
+    assert_eq!("中ㄍ", preedit(&ed));
+}
+
+#[test]
+fn finishing_syllable_keeps_highlight() {
+    let mut ed = instant_editor(CHINA, &[]);
+    type_keys(&mut ed, "5eb");
+    press(&mut ed, SYM_RIGHT);
+    press(&mut ed, SYM_RIGHT);
+    let shown = view(&ed);
+    assert_ne!(0, shown.highlighted);
+    // 前端在處理 Enter 之前才同步中英文模式
+    set_language(&mut ed, LanguageMode::English);
+    assert_eq!(shown, view(&ed));
+    press(&mut ed, SYM_RETURN);
+    let after = view(&ed);
+    let got = ed.display_commit().to_owned() + &after.preedit;
+    assert!(got.starts_with(&shown.items[shown.highlighted]));
+}

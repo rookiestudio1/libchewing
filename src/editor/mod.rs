@@ -1660,6 +1660,7 @@ impl Editor {
         if self.shared.instant_active() {
             // 組字區保留原本的音節，縮寫展開、自動送出與固定選字都由即時候選處理
             self.shared.settle_instant();
+            self.flush_if_dirty();
             self.update_remote();
             return self.shared.last_key_behavior;
         }
@@ -1717,13 +1718,17 @@ impl Editor {
         }
         debug!("last_key_behavior = {:?}", self.shared.last_key_behavior);
         debug!("comp: {:?}", &self.shared.com);
+        self.flush_if_dirty();
+        self.update_remote();
+        self.shared.last_key_behavior
+    }
+    /// 詞庫有變動時存檔。
+    fn flush_if_dirty(&mut self) {
         const DIRTY_THRESHOLD: u16 = 0;
         if self.shared.dirty_level > DIRTY_THRESHOLD {
             let _ = self.flush();
             self.shared.dirty_level = 0;
         }
-        self.update_remote();
-        self.shared.last_key_behavior
     }
 }
 
@@ -2439,6 +2444,8 @@ impl State for Selecting {
         }
 
         match ev.ksym {
+            // 即時候選只用這個狀態選符號。改成選詞會動到已確認的內容
+            SYM_LOWER_J | SYM_LOWER_K if shared.instant_active() => self.spin_bell(),
             SYM_BACKSPACE => {
                 shared.cancel_selecting();
                 self.start_entering()
