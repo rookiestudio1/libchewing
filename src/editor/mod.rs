@@ -50,6 +50,7 @@ use crate::{
 mod abbrev;
 pub mod action;
 mod composition_editor;
+mod english;
 pub mod keybind;
 mod selection;
 pub mod zhuyin_layout;
