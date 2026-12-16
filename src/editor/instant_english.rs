@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, ops::Range};
 
 use super::{
     CharacterForm, EditorKeyBehavior, LanguageMode, SharedState, english,
-    english_split::{Cell, Lexicon, Reading, split, whole_word},
+    english_split::{Cell, Chinese, Lexicon, split, whole_word},
     instant::Entry,
     press_toneless,
     zhuyin_layout::KeyBehavior,
@@ -35,6 +35,37 @@ pub(super) struct Typed {
     starts: BTreeSet<usize>,
     /// 按空白鍵之後第一格的位置。
     breaks: BTreeSet<usize>,
+    /// 前一個已確認的內容是否以英文結尾。
+    after_english: bool,
+}
+
+/// 還原後的按鍵當成中文時的樣子。
+struct ChineseReading<'a> {
+    shared: &'a SharedState,
+    typed: &'a Typed,
+    /// 中文整句中每個詞的範圍。
+    words: Vec<Range<usize>>,
+}
+
+impl Chinese for ChineseReading<'_> {
+    fn is_single_word(&self, range: Range<usize>) -> bool {
+        let mut com = Composition::new();
+        for symbol in self.shared.mix(&self.typed.slice(range), &[]).symbols {
+            com.push(symbol);
+        }
+        self.shared.convert_from(&com, 0).len() == 1
+    }
+    fn is_complete(&self, range: Range<usize>) -> bool {
+        let mixed = self.shared.mix(&self.typed.slice(range), &[]);
+        mixed.symbols.iter().all(|symbol| {
+            let syl = symbol.to_syllable();
+            syl.is_some_and(|syl| syl.has_medial() || syl.has_rime())
+        })
+    }
+    fn is_inside_word(&self, range: &Range<usize>) -> bool {
+        let covers = |it: &Range<usize>| it.start <= range.start && range.end <= it.end;
+        self.words.iter().any(covers)
+    }
 }
 
 /// 聲調與其他注音鍵顯示為 `#`，文字符號顯示為原本的文字。
@@ -68,6 +99,8 @@ pub(super) struct Mixed {
 pub(super) struct EnglishEntries {
     /// 切出英文的整句。
     sentence: Option<Entry>,
+    /// 把同時是中文詞的字也當成英文的整句。
+    alternative: Option<Entry>,
     /// 句首的英文字，後面還有其他內容。
     leading: Option<Entry>,
     /// 全部內容當成一個英文字。
@@ -99,6 +132,7 @@ impl Typed {
             sources: self.sources[range.clone()].to_vec(),
             starts: inside(&self.starts),
             breaks: inside(&self.breaks),
+            after_english: false,
         }
     }
     /// 範圍內的英文字母。
@@ -181,7 +215,12 @@ impl SharedState {
         if !self.syl.supports_english() {
             return None;
         }
-        let mut typed = Typed::default();
+        let confirmed = &self.instant.confirmed;
+        let last = confirmed.last().and_then(|it| it.text.chars().next_back());
+        let mut typed = Typed {
+            after_english: last.is_some_and(|ch| ascii_letters(&ch.to_string()).is_some()),
+            ..Typed::default()
+        };
         for (at, symbol) in (from..).zip(symbols) {
             if self.instant.breaks.contains(&at) {
                 typed.breaks.insert(typed.cells.len());
@@ -254,7 +293,7 @@ impl SharedState {
             }
         };
         let mut words = english.iter().peekable();
-        let mut after_word = false;
+        let mut after_word = typed.after_english;
         let mut at = 0;
         while at < typed.cells.len() {
             let is_break = typed.breaks.contains(&at);
@@ -395,26 +434,6 @@ impl SharedState {
         let breaks = mixed.breaks.iter().map(|at| from + at);
         self.instant.breaks.extend(breaks);
     }
-    /// 這段按鍵當成中文時有多合理。
-    fn reading(&self, typed: &Typed, range: Range<usize>) -> Reading {
-        let symbols = self.mix(&typed.slice(range), &[]).symbols;
-        let mut com = Composition::new();
-        for symbol in &symbols {
-            com.push(symbol.clone());
-        }
-        if self.convert_from(&com, 0).len() == 1 {
-            return Reading::SingleWord;
-        }
-        let is_complete = |symbol: &Symbol| {
-            let syl = symbol.to_syllable();
-            syl.is_some_and(|syl| syl.has_medial() || syl.has_rime())
-        };
-        if symbols.iter().all(is_complete) {
-            Reading::Complete
-        } else {
-            Reading::Loose
-        }
-    }
     /// `full` 中從 `from` 開始的內容，有哪些含英文的候選。
     ///
     /// `chinese` 為只有中文的整句。
@@ -439,24 +458,28 @@ impl SharedState {
             .iter()
             .map(|(span, _)| starts[span.start - from]..starts[span.end - from])
             .collect();
+        let reading = ChineseReading {
+            shared: self,
+            typed: &typed,
+            words: chinese,
+        };
         let words = split(
             &typed.cells,
             &typed.breaks,
+            typed.after_english,
             &self.chosen_words,
-            &chinese,
-            &|range| self.reading(&typed, range),
+            &reading,
         );
-        if let Some(first) = words.first() {
-            found.sentence = self.english_entry(full, from, &typed, &words);
+        if let Some(first) = words.english.first() {
+            found.sentence = self.english_entry(full, from, &typed, &words.english);
             if first.start == 0 && first.end < len {
-                found.leading = self
-                    .english_entry(full, from, &typed, std::slice::from_ref(first))
-                    .map(|mut entry| {
-                        entry.pieces.truncate(1);
-                        entry.text.clone_from(&entry.pieces[0].1);
-                        entry
-                    });
+                found.leading = Some(self.leading_entry(from, &typed, first));
             }
+        }
+        if !words.uncertain.is_empty() {
+            let mut all = [words.english, words.uncertain].concat();
+            all.sort_by_key(|word| word.start);
+            found.alternative = self.english_entry(full, from, &typed, &all);
         }
         if let Some(text) = whole_word(&typed.cells, &typed.breaks) {
             found.whole_is_known =
@@ -464,6 +487,25 @@ impl SharedState {
             found.whole = self.english_entry(full, from, &typed, std::slice::from_ref(&(0..len)));
         }
         found
+    }
+    /// 只有句首的英文字。已確認的內容也以英文結尾時，包含兩者之間的空格。
+    fn leading_entry(&self, from: usize, typed: &Typed, word: &Range<usize>) -> Entry {
+        let mixed = self.mix(typed, std::slice::from_ref(word));
+        let mut pieces = vec![];
+        for (at, symbol) in (from..).zip(&mixed.symbols) {
+            let Symbol::Grapheme(text) = symbol else {
+                break;
+            };
+            pieces.push((at..at + 1, text.clone()));
+            if ascii_letters(text).is_some() {
+                break;
+            }
+        }
+        Entry {
+            text: pieces.iter().map(|(_, text)| &**text).collect(),
+            pieces,
+            mixed: Some(mixed),
+        }
     }
     /// 把 `words` 當成英文的整句。
     fn english_entry(
@@ -504,8 +546,9 @@ impl EnglishEntries {
         } else {
             last_on_page
         };
-        if let Some(entry) = self.leading {
-            entries.insert(entries.len().min(1), entry);
+        let others = [self.alternative, self.leading].into_iter().flatten();
+        for (at, entry) in (1..).zip(others) {
+            entries.insert(entries.len().min(at), entry);
         }
         if let Some(entry) = self.sentence {
             entries.insert(0, entry);

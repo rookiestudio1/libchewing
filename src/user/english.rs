@@ -65,7 +65,13 @@ impl ChosenWords {
             return;
         };
         let stamp = stamp(path);
-        if stamp.is_none() || stamp == self.stamp {
+        if stamp == self.stamp {
+            return;
+        }
+        if stamp.is_none() {
+            // 使用者刪除了檔案
+            self.words.clear();
+            self.stamp = None;
             return;
         }
         match fs::read(path) {
@@ -190,6 +196,18 @@ mod tests {
         for word in ["alpha", "beta", "gamma"] {
             assert!(all.contains(word), "{word}");
         }
+    }
+
+    #[test]
+    fn deleting_the_file_forgets_everything() {
+        let (_dir, path) = file();
+        let mut words = open(&path);
+        words.add("you");
+        fs::remove_file(&path).unwrap();
+        words.reload_if_changed();
+        assert!(!words.contains("you"));
+        words.add("again");
+        assert!(open(&path).contains("again"));
     }
 
     #[test]

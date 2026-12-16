@@ -519,3 +519,97 @@ fn english_inside_a_chinese_word_is_ignored() {
     ed.shared.chosen_words.add("rule");
     assert!(first(&mut ed, "ji3rulel").starts_with("我rule"));
 }
+
+/// 這些英文字的按鍵剛好都是一個中文詞。
+const COMMON: &[(&str, &str)] = &[
+    ("賊眼", "ㄗㄟˊ ㄧㄢˇ"),
+    ("賊", "ㄗㄟˊ"),
+    ("錯過", "ㄘㄨㄛˋ ㄍㄨㄛˋ"),
+    ("內", "ㄋㄟˋ"),
+    ("美元", "ㄇㄟˇ ㄩㄢˊ"),
+    ("墨西哥", "ㄇㄛˋ ㄒㄧ ㄍㄜ"),
+];
+
+#[test]
+fn english_sentence_keeps_short_words() {
+    let words = [SENTENCE, COMMON].concat();
+    for keys in [
+        "how are you",
+        "thank you",
+        "he is so good",
+        "I love you",
+        "A good day",
+        "I am",
+    ] {
+        let mut ed = english_editor(&words, &[]);
+        type_keys(&mut ed, keys);
+        assert_eq!(keys, items(&ed)[0]);
+        assert_eq!(keys, preedit(&ed));
+        press(&mut ed, SYM_RETURN);
+        assert_eq!(keys, ed.display_commit());
+    }
+    // 單獨出現時仍然以中文為主，但選得到英文
+    let mut ed = english_editor(&words, &[]);
+    type_keys(&mut ed, "you");
+    assert_eq!(["賊眼", "you"], items(&ed)[..2]);
+    press(&mut ed, SYM_ESC);
+    type_keys(&mut ed, "ji3 you");
+    assert_eq!(["我賊眼", "我you"], items(&ed)[..2]);
+    // 字母後面的中文不受影響
+    press(&mut ed, SYM_ESC);
+    type_keys(&mut ed, "A e93");
+    assert_eq!("A改", items(&ed)[0]);
+}
+
+#[test]
+fn space_stays_when_words_are_confirmed_one_by_one() {
+    let words = [SENTENCE, COMMON].concat();
+    let mut ed = english_editor(&words, &[]);
+    type_keys(&mut ed, "how are you");
+    for (word, shown) in [("how", "how are you"), (" are", "how are you")] {
+        move_to(&mut ed, word);
+        assert_eq!(EditorKeyBehavior::Absorb, press(&mut ed, SYM_RETURN));
+        assert_eq!(shown, preedit(&ed));
+    }
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("how are you", ed.display_commit());
+    // 復原之後再確認，空格也還在
+    type_keys(&mut ed, "good morning");
+    move_to(&mut ed, "good");
+    press(&mut ed, SYM_RETURN);
+    for _ in 0.."morning".len() {
+        press(&mut ed, SYM_BACKSPACE);
+    }
+    assert_eq!("good", preedit(&ed));
+    type_keys(&mut ed, "google");
+    assert_eq!("good google", preedit(&ed));
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("good google", ed.display_commit());
+    // 英文後面接中文時沒有空格
+    type_keys(&mut ed, "good ji3");
+    move_to(&mut ed, "good");
+    press(&mut ed, SYM_RETURN);
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("good我", ed.display_commit());
+}
+
+#[test]
+fn capital_name_is_english_unless_bopomofo_is_complete() {
+    let words = [SENTENCE, COMMON, SHIRT].concat();
+    let mut ed = english_editor(&words, &[]);
+    // ave 是 ㄇㄒㄍ，剛好對到墨西哥，但都只有聲母
+    type_keys(&mut ed, "Dave");
+    assert_eq!("Dave", items(&ed)[0]);
+    press(&mut ed, SYM_ESC);
+    type_keys(&mut ed, "Tvm");
+    assert_eq!("Tvm", items(&ed)[1]);
+}
+
+#[test]
+fn choosing_english_in_a_sentence_is_remembered() {
+    let words = [SENTENCE, COMMON].concat();
+    let mut ed = english_editor(&words, &[]);
+    commit(&mut ed, "ji3 you", "我you");
+    assert_eq!("我you", first(&mut ed, "ji3 you"));
+    assert_eq!("you", first(&mut ed, "you"));
+}

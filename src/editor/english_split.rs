@@ -20,14 +20,14 @@ pub(crate) enum Cell {
     Text,
 }
 
-/// 一段按鍵當成中文時的合理程度。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Reading {
-    /// 剛好是一個中文詞。
-    SingleWord,
-    /// 每個音節都有介音或韻母。
-    Complete,
-    Loose,
+/// 一段按鍵當成中文時的樣子。需要重新組成音節，所以只在無法決定時詢問。
+pub(crate) trait Chinese {
+    /// 是否剛好是一個中文詞。
+    fn is_single_word(&self, range: Range<usize>) -> bool;
+    /// 是否每個音節都有介音或韻母。
+    fn is_complete(&self, range: Range<usize>) -> bool;
+    /// 中文整句中，是否有一個詞涵蓋整個範圍。
+    fn is_inside_word(&self, range: &Range<usize>) -> bool;
 }
 
 /// 判斷文字是否為英文的依據，都不分大小寫。
@@ -39,57 +39,106 @@ pub(crate) trait Lexicon {
     fn is_chosen(&self, text: &str) -> bool;
 }
 
-/// 找出應該當成英文的範圍，依序且不重疊。
-///
-/// `breaks` 為每次按空白鍵之後第一格的位置。`chinese` 為中文整句中每個詞的範圍。
-/// `reading` 需要轉換，只在無法決定時呼叫。
+/// 應該當成英文的範圍，依序且不重疊。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Words {
+    pub(crate) english: Vec<Range<usize>>,
+    /// 是英文字，但也剛好是一個中文詞，所以沒有列入 `english`。
+    pub(crate) uncertain: Vec<Range<usize>>,
+}
+
+/// 一段按鍵的初步判斷。
+enum Verdict {
+    /// 當成英文的部分，可能沒有。
+    Certain(Vec<Range<usize>>),
+    /// 整段是詞表中的字。
+    KnownWord,
+    /// 只有一個大寫字母，例如英文的 `I`，或是「A 方案」。
+    Capital,
+}
+
+/// 找出應該當成英文的部分。`breaks` 為每次按空白鍵之後第一格的位置，
+/// `after_english` 為前面已確認的內容是否以英文結尾。
 pub(crate) fn split(
     cells: &[Cell],
     breaks: &BTreeSet<usize>,
+    after_english: bool,
     lexicon: &dyn Lexicon,
-    chinese: &[Range<usize>],
-    reading: &dyn Fn(Range<usize>) -> Reading,
-) -> Vec<Range<usize>> {
-    let mut found = vec![];
-    for token in tokens(cells, breaks) {
-        let known = |text: &str| lexicon.is_chosen(text) || lexicon.is_word(text);
-        // 「較高」的按鍵 rulel 含有 rule，但中文剛好是一個詞
-        let inside = |word: &Range<usize>, text: &str| {
-            let covers = |it: &Range<usize>| it.start <= word.start && word.end <= it.end;
-            lexicon.is_chosen(text) || lexicon.is_word(text) && !chinese.iter().any(covers)
-        };
-        let whole = letters(cells, token.clone()).filter(|text| text.len() >= MIN_WHOLE);
-        if let Some(text) = &whole
-            && text.starts_with(|ch: char| ch.is_ascii_lowercase())
-            && known(text)
-        {
-            if lexicon.is_chosen(text) || reading(token.clone()) != Reading::SingleWord {
-                found.push(token);
+    chinese: &dyn Chinese,
+) -> Words {
+    let tokens: Vec<_> = tokens(cells, breaks)
+        .into_iter()
+        .map(|token| (judge(cells, token.clone(), lexicon, chinese), token))
+        .collect();
+    // 只隔著空白鍵的前後都是英文時，`you` 這類同時是中文詞的字也是英文
+    let touches = |(verdict, token): &(Verdict, Range<usize>), at: usize| match verdict {
+        Verdict::Certain(words) => words.iter().any(|word| word.start == at || word.end == at),
+        Verdict::KnownWord | Verdict::Capital => token.start == at || token.end == at,
+    };
+    let mut found = Words::default();
+    for (at, (verdict, token)) in tokens.iter().enumerate() {
+        let linked = token.start == 0 && after_english && breaks.contains(&0)
+            || at > 0 && touches(&tokens[at - 1], token.start)
+            || tokens.get(at + 1).is_some_and(|it| touches(it, token.end));
+        match verdict {
+            Verdict::Certain(words) => found.english.extend_from_slice(words),
+            Verdict::KnownWord if linked || !chinese.is_single_word(token.clone()) => {
+                found.english.push(token.clone());
             }
-            continue;
+            Verdict::KnownWord => found.uncertain.push(token.clone()),
+            Verdict::Capital if linked => found.english.push(token.clone()),
+            Verdict::Capital => {}
         }
-        if let Some(capital) = capital_run(cells, token.clone())
-            && let Some(text) = letters(cells, capital.clone())
-            && (known(&text)
-                || lexicon.is_prefix(&text)
-                // 「T恤」的後半是完整的注音
-                || reading(capital.start + 1..capital.end) == Reading::Loose)
-        {
-            found.extend(scan(cells, token.start..capital.start, &inside));
-            found.push(capital);
-            continue;
-        }
-        let mut words = scan(cells, token.clone(), &inside);
-        // 還在打更長的字時維持英文
-        if let Some(last) = words.last_mut()
-            && let Some(text) = letters(cells, last.start..token.end)
-            && lexicon.is_prefix(&text)
-        {
-            last.end = token.end;
-        }
-        found.extend(words);
     }
     found
+}
+
+fn judge(
+    cells: &[Cell],
+    token: Range<usize>,
+    lexicon: &dyn Lexicon,
+    chinese: &dyn Chinese,
+) -> Verdict {
+    let whole = letters(cells, token.clone());
+    if let Some(text) = &whole
+        && text.starts_with(|ch: char| ch.is_ascii_uppercase())
+        && text.len() < MIN_WHOLE
+    {
+        return Verdict::Capital;
+    }
+    if let Some(text) = whole.filter(|text| text.len() >= MIN_WHOLE)
+        && text.starts_with(|ch: char| ch.is_ascii_lowercase())
+    {
+        if lexicon.is_chosen(&text) {
+            return Verdict::Certain(vec![token]);
+        }
+        if lexicon.is_word(&text) {
+            return Verdict::KnownWord;
+        }
+    }
+    // 「較高」的按鍵 rulel 含有 rule，但中文剛好是一個詞
+    let accepts = |word: &Range<usize>, text: &str| {
+        lexicon.is_chosen(text) || lexicon.is_word(text) && !chinese.is_inside_word(word)
+    };
+    if let Some(capital) = capital_run(cells, token.clone())
+        && let Some(text) = letters(cells, capital.clone())
+        && (lexicon.is_prefix(&text)
+            // 「T恤」的後半是完整的注音
+            || !chinese.is_complete(capital.start + 1..capital.end))
+    {
+        let mut words = scan(cells, token.start..capital.start, &accepts);
+        words.push(capital);
+        return Verdict::Certain(words);
+    }
+    let mut words = scan(cells, token.clone(), &accepts);
+    // 還在打更長的字時維持英文
+    if let Some(last) = words.last_mut()
+        && let Some(text) = letters(cells, last.start..token.end)
+        && lexicon.is_prefix(&text)
+    {
+        last.end = token.end;
+    }
+    Verdict::Certain(words)
 }
 
 /// 全部內容是不是只有一串字母，是的話回傳文字。
@@ -174,15 +223,36 @@ fn scan(
 mod tests {
     use std::{collections::BTreeSet, ops::Range};
 
-    use super::{
-        Cell, Lexicon,
-        Reading::{self, Complete, Loose, SingleWord},
-        split, whole_word,
-    };
+    use super::{Cell, Chinese, Lexicon, split, whole_word};
+    use Reading::{Complete, Loose, SingleWord};
 
-    struct Words;
+    /// 任何範圍當成中文時的樣子。
+    #[derive(Clone, Copy, PartialEq)]
+    enum Reading {
+        /// 只有聲母，但剛好是一個詞。
+        SingleWord,
+        Complete,
+        Loose,
+    }
 
-    impl Lexicon for Words {
+    struct Fake<'a>(Reading, &'a [Range<usize>]);
+
+    impl Chinese for Fake<'_> {
+        fn is_single_word(&self, _range: Range<usize>) -> bool {
+            self.0 == SingleWord
+        }
+        fn is_complete(&self, _range: Range<usize>) -> bool {
+            self.0 == Complete
+        }
+        fn is_inside_word(&self, range: &Range<usize>) -> bool {
+            let covers = |it: &Range<usize>| it.start <= range.start && range.end <= it.end;
+            self.1.iter().any(covers)
+        }
+    }
+
+    struct Dictionary;
+
+    impl Lexicon for Dictionary {
         fn is_word(&self, text: &str) -> bool {
             WORDS.contains(&&*text.to_lowercase())
         }
@@ -220,12 +290,23 @@ mod tests {
     }
 
     fn cut_around(keys: &str, reading: Reading, chinese: &[Range<usize>]) -> Vec<String> {
+        cut_all(keys, reading, chinese).0
+    }
+
+    /// 當成英文的字，以及無法確定的字。
+    fn cut_all(
+        keys: &str,
+        reading: Reading,
+        chinese: &[Range<usize>],
+    ) -> (Vec<String>, Vec<String>) {
         let (cells, breaks) = cells(keys);
         let typed: Vec<_> = keys.chars().filter(|key| *key != ' ').collect();
-        split(&cells, &breaks, &Words, chinese, &|_| reading)
-            .into_iter()
-            .map(|range| typed[range].iter().collect())
-            .collect()
+        let texts = |ranges: Vec<Range<usize>>| {
+            let text = |range: Range<usize>| typed[range].iter().collect();
+            ranges.into_iter().map(text).collect()
+        };
+        let found = split(&cells, &breaks, false, &Dictionary, &Fake(reading, chinese));
+        (texts(found.english), texts(found.uncertain))
     }
 
     #[test]
@@ -247,6 +328,22 @@ mod tests {
         assert_eq!(vec!["good", "morning"], cut(" good  morning ", Loose));
         assert_eq!(vec!["how", "are", "you"], cut("how are you", Loose));
         assert!(cut("goo gle", Loose).is_empty());
+    }
+
+    #[test]
+    fn neighbors_decide_words_that_are_also_chinese() {
+        let words = |keys| cut_all(keys, SingleWord, &[]);
+        let all = |it: &[&str]| it.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        assert_eq!((all(&["how", "are", "you"]), vec![]), words("how are you"));
+        assert_eq!((all(&["zzbot", "you"]), vec![]), words("zzbot you"));
+        assert_eq!((all(&["I", "you"]), vec![]), words("I you"));
+        assert_eq!((all(&["A", "meet"]), vec![]), words("A meet3"));
+        assert_eq!((all(&["meet", "you"]), vec![]), words("3meet you"));
+        // 旁邊是中文或標點時無法確定
+        assert_eq!((vec![], all(&["you"])), words("ji3 you"));
+        assert_eq!((vec![], all(&["you", "by"])), words("you，by"));
+        assert_eq!((all(&["meet"]), all(&["you"])), words("meet3 you"));
+        assert_eq!((vec![], vec![]), words("A az;"));
     }
 
     #[test]
@@ -282,7 +379,8 @@ mod tests {
         assert_eq!(vec!["Cla"], cut("Cla", Complete)); // claude 的開頭
         assert_eq!(vec!["Xqzw"], cut("Xqzw", Loose));
         assert!(cut("Tvm", Complete).is_empty()); // T恤
-        assert!(cut("Tvm", SingleWord).is_empty());
+        // 只有聲母時，即使剛好是中文詞也是英文
+        assert_eq!(vec!["Xqz"], cut("Xqz", SingleWord));
         assert_eq!(vec!["Xqzw"], cut("ji3Xqzw", Loose));
         assert_eq!(vec!["Xqzw"], cut("ji3Xqzw vu,4", Loose));
         assert_eq!(vec!["meet", "Xqzw"], cut("ji3meetXqzw", Loose));
