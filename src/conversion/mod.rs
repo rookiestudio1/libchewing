@@ -394,6 +394,11 @@ impl Composition {
         }
         self.selections.push(selection);
     }
+    /// 移除與 `range` 重疊的選字。
+    pub fn remove_selections(&mut self, range: Range<usize>) {
+        self.selections
+            .retain(|s| !s.intersect_range(range.start, range.end));
+    }
     pub fn remove_front(&mut self, n: usize) {
         assert!(n <= self.len());
         let mut to_remove = vec![];
@@ -466,7 +471,7 @@ impl Ord for OrderedF64 {
 mod test {
     use crate::{conversion::SelectionKind, dictionary::WordId};
 
-    use super::Selection;
+    use super::{Composition, Selection, Symbol};
 
     #[test]
     fn selection_intersect() {
@@ -491,5 +496,24 @@ mod test {
         assert!(s1.intersect(&s2));
         assert!(!s1.intersect(&s3));
         assert!(!s2.intersect(&s3));
+    }
+
+    #[test]
+    fn remove_selections_keeps_others() {
+        let mut comp = Composition::new();
+        for _ in 0..5 {
+            comp.push(Symbol::Grapheme("字".into()));
+        }
+        for (start, end) in [(0, 2), (2, 3), (3, 5)] {
+            comp.push_selection(Selection {
+                start,
+                end,
+                wid: WordId(1),
+                kind: SelectionKind::Manual,
+            });
+        }
+        comp.remove_selections(1..3);
+        let left: Vec<_> = comp.selections().iter().map(|s| (s.start, s.end)).collect();
+        assert_eq!(vec![(3, 5)], left);
     }
 }

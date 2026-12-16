@@ -3,7 +3,7 @@
 use std::{
     cmp::min,
     fmt::{Debug, Display, Write},
-    ops::Deref,
+    ops::{Deref, Range},
 };
 
 use log::warn;
@@ -187,6 +187,9 @@ impl CompositionEditor {
             self.cursor
         };
         self.inner.symbol(cursor)
+    }
+    pub(crate) fn remove_selections(&mut self, range: Range<usize>) {
+        self.inner.remove_selections(range);
     }
     pub(crate) fn select(&mut self, selection: Selection) {
         self.inner.push_selection(selection);

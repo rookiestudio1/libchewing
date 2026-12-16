@@ -232,6 +232,13 @@ pub trait SyllableEditor: Display + Debug {
     fn supports_toneless(&self) -> bool {
         false
     }
+    /// 以 `syl` 取代目前的內容，讓使用者可以繼續修改。
+    ///
+    /// 不支援時不改變內容並回傳 `false`。
+    fn load(&mut self, syl: Syllable) -> bool {
+        let _ = syl;
+        false
+    }
     /// Removes the last input from the buffer.
     fn remove_last(&mut self);
     /// Clears the phonetic key buffer, removing all values.

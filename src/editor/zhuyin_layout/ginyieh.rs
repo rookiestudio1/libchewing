@@ -113,6 +113,11 @@ impl SyllableEditor for GinYieh {
         self.syllable.is_empty()
     }
 
+    fn load(&mut self, syl: Syllable) -> bool {
+        self.syllable = syl;
+        true
+    }
+
     fn remove_last(&mut self) {
         self.syllable.pop();
     }
@@ -151,5 +156,15 @@ mod test {
             state: 0,
         });
         assert_eq!(KeyBehavior::KeyError, behavior);
+    }
+
+    #[test]
+    fn load_then_remove_last() {
+        let mut editor = GinYieh::new();
+        assert!(editor.load("ㄊㄧㄢˊ".parse().unwrap()));
+        editor.remove_last();
+        assert_eq!("ㄊㄧㄢ", editor.read().to_string());
+        editor.remove_last();
+        assert_eq!("ㄊㄧ", editor.read().to_string());
     }
 }

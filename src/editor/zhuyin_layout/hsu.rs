@@ -337,4 +337,11 @@ mod test {
         let result = hsu.read();
         assert_eq!(result.rime(), Some(Bopomofo::EN));
     }
+
+    #[test]
+    fn load_is_not_supported() {
+        let mut editor = Hsu::new();
+        assert!(!editor.load("ㄊㄧㄢˊ".parse().unwrap()));
+        assert!(editor.is_empty());
+    }
 }
