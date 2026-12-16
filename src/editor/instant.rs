@@ -9,7 +9,8 @@ use bstr::ByteSlice;
 
 use super::{
     CharacterForm, ConversionEngineKind, EditorKeyBehavior, LanguageMode, SharedState, Transition,
-    instant_english::Mixed, zhuyin_layout::KeyBehavior,
+    instant_english::{Mixed, is_letter},
+    zhuyin_layout::KeyBehavior,
 };
 use crate::{
     conversion::{Composition, ConvertCtx, DecoderCtx, Selection, SelectionKind, Symbol},
@@ -48,6 +49,9 @@ pub(super) fn next(shared: &mut SharedState, ev: KeyboardEvent) -> Option<Transi
     let chinese = shared.options.language_mode == LanguageMode::Chinese;
     if chinese {
         shared.remember_key(ev);
+    }
+    if let Some(behavior) = shared.press_english_letter(ev) {
+        return Some(Transition::Spin(behavior));
     }
     if shared.com.is_empty() && shared.syl.is_empty() {
         return None;
@@ -669,11 +673,17 @@ impl SharedState {
         self.instant.entries = entries;
         self.instant.computed_for = Some(content);
     }
-    /// 未確認內容最前面的標點與英數沒有其他選擇，直接視為已確認。
+    /// 未確認內容最前面的標點沒有其他選擇，直接視為已確認。
+    ///
+    /// 英文字母可能與後面的按鍵組成一個字，不在此列。
     fn confirm_leading_symbols(&mut self) {
         loop {
             let from = self.instant.from();
-            let Some(text) = self.com.symbol_at(from).and_then(|sym| sym.to_char()) else {
+            let symbol = self.com.symbol_at(from);
+            if self.syl.supports_english() && symbol.as_ref().is_some_and(is_letter) {
+                break;
+            }
+            let Some(text) = symbol.and_then(|sym| sym.to_char()) else {
                 break;
             };
             self.instant.confirmed.push(Confirmed {
@@ -729,7 +739,15 @@ impl SharedState {
         };
         let mut seen = HashSet::from([sentence.text.clone()]);
         let mut entries = vec![sentence];
-        let syllables: Vec<Syllable> = full.symbols()[from..]
+        // 「T恤」的字母與後面的詞一起確認
+        let unconfirmed = &full.symbols()[from..];
+        let letters = unconfirmed.iter().take_while(|sym| is_letter(sym)).count();
+        let prefix: Vec<_> = (from..)
+            .zip(&unconfirmed[..letters])
+            .filter_map(|(at, sym)| Some((at..at + 1, sym.to_char()?)))
+            .collect();
+        let start = from + letters;
+        let syllables: Vec<Syllable> = unconfirmed[letters..]
             .iter()
             .map_while(Symbol::to_syllable)
             .take(SyllableVec::MAX_LEN)
@@ -750,11 +768,13 @@ impl SharedState {
                 let Some(text) = self.string_table.get_text(word.wid) else {
                     continue;
                 };
-                let text = text.to_string();
+                let mut pieces = prefix.clone();
+                pieces.push((start..start + len, text.to_string()));
+                let text: String = pieces.iter().map(|(_, text)| &**text).collect();
                 if seen.insert(text.clone()) {
                     entries.push(Entry {
-                        text: text.clone(),
-                        pieces: vec![(from..from + len, text)],
+                        text,
+                        pieces,
                         mixed: None,
                     });
                 }

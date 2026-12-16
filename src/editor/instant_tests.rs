@@ -2,8 +2,8 @@
 
 use super::{
     ConversionEngineKind, Editor, EditorBuilder, EditorKeyBehavior, InstantView, LanguageMode,
-    SymbolSelector, UserPhraseAddDirection, google_tests::Lcg, instant::Confirmed,
-    zhuyin_layout::Hsu,
+    SymbolSelector, UserPhraseAddDirection, english_tests::english_editor, google_tests::Lcg,
+    instant::Confirmed, zhuyin_layout::Hsu,
 };
 use crate::{
     conversion::{
@@ -13,7 +13,7 @@ use crate::{
     dictionary::LookupStrategy,
     input::{
         KeyboardEvent,
-        keymap::{KEYPAD_MAP, QWERTY_MAP, map_ascii},
+        keymap::{INVERTED_DVORAK_MAP, KEYPAD_MAP, QWERTY_MAP, map_ascii},
         keysym::*,
     },
     user::UserDict,
@@ -720,9 +720,31 @@ fn final_text_includes_everything() {
     assert_eq!(None, ed.instant_final_text());
 }
 
-/// 已確認的位置、未確認的符號與未完成的音節總數。
+/// 輸入內容的多寡：文字符號以字數計算，因為確認過的英文字是一個符號。
 fn amount(ed: &Editor) -> usize {
-    ed.len() + usize::from(ed.entering_syllable())
+    let size = |symbol: &Symbol| symbol.to_char().map_or(1, |text| text.chars().count());
+    let completed: usize = ed.symbols().iter().map(size).sum();
+    completed + usize::from(ed.entering_syllable())
+}
+
+/// 已確認的文字，加上由組字區還原的按鍵。不支援還原時回傳 `None`。
+fn typed_keys(ed: &Editor) -> Option<String> {
+    let shared = &ed.shared;
+    let pending = shared.syl.read();
+    if !pending.is_empty() && !shared.is_known_syllable(pending) {
+        return None;
+    }
+    let from = shared.instant.from();
+    let full = shared.with_pending_syllable();
+    let typed = shared.typed(&full.symbols()[from..], from)?;
+    // 還原後重新組成音節，必須與組字區相同
+    assert_eq!(
+        full.symbols()[from..],
+        shared.mix(&typed, &[]).symbols,
+        "{:?}",
+        typed
+    );
+    Some(shared.confirmed_text() + &typed.to_string())
 }
 
 #[test]
@@ -746,6 +768,10 @@ fn random_keys_keep_invariants() {
         SYM_ESC,
     ];
     let typed = b"5e5eb5j/eji6bp6wu01/67 34<>AZ`";
+    let words = [
+        "google", "meeting ", "by", "good ", "morning", "iphone", "Claude", "T", "vm4", "A", "xqz",
+        "ji3", "rup ", "wu0 ", "e93", "you ", "a", "k", "j", "u", "p",
+    ];
     // 可用環境變數指定「起點,數量」執行更多組
     let range = std::env::var("CHEWING_FUZZ_SEEDS").unwrap_or("0,15".into());
     let (first, count) = range.split_once(',').expect("格式為「起點,數量」");
@@ -753,7 +779,19 @@ fn random_keys_keep_invariants() {
     for seed in first..first + count.parse::<u64>().unwrap() {
         let mut rng = Lcg(seed);
         let entries = [&china_and_collapse(), SKY].concat();
-        let mut ed = instant_editor(&entries, &[("中華民國", "ㄓ ㄍ")]);
+        let user_words = &[("中華民國", "ㄓ ㄍ")];
+        // 一半的種子使用每個按鍵都成立的詞典，並且打任意的字母
+        let letters = seed % 2 == 1;
+        let mut ed = if letters {
+            english_editor(&entries, user_words)
+        } else {
+            instant_editor(&entries, user_words)
+        };
+        let keymap = if seed % 4 == 3 {
+            &INVERTED_DVORAK_MAP
+        } else {
+            &QWERTY_MAP
+        };
         ed.set_editor_options(|opt| {
             opt.candidates_per_page = 1 + seed as usize % 5;
             opt.candidates_per_row = seed as usize % 4;
@@ -766,9 +804,26 @@ fn random_keys_keep_invariants() {
             let confirmed = before.preedit[..before.confirmed_len].to_owned();
             let mut shrinks = false;
             match rng.below(20) {
+                0..=7 if letters => {
+                    let word = words[rng.below(words.len())];
+                    for key in word.bytes() {
+                        let before = typed_keys(&ed);
+                        let was_confirmed = ed.shared.instant.confirmed.len();
+                        let behavior = ed.process_keyevent(map_ascii(keymap, key));
+                        shrinks |= behavior == EditorKeyBehavior::Commit;
+                        let unchanged = ed.shared.instant.confirmed.len() == was_confirmed;
+                        if key.is_ascii_alphabetic()
+                            && behavior == EditorKeyBehavior::Absorb
+                            && unchanged
+                            && let (Some(before), Some(after)) = (before, typed_keys(&ed))
+                        {
+                            assert_eq!(format!("{before}{}", char::from(key)), after, "{at}");
+                        }
+                    }
+                }
                 0..=10 => {
                     let key = typed[rng.below(typed.len())];
-                    ed.process_keyevent(map_ascii(&QWERTY_MAP, key));
+                    ed.process_keyevent(map_ascii(keymap, key));
                 }
                 11..=17 => {
                     let key = special[rng.below(special.len())];
@@ -806,7 +861,10 @@ fn random_keys_keep_invariants() {
             assert!(after.preedit.is_char_boundary(after.confirmed_len), "{at}");
             assert_eq!(after.items.is_empty(), after.total_pages == 0, "{at}");
             if !shrinks && ed.last_key_behavior() != EditorKeyBehavior::Commit {
-                assert!(amount(&ed) >= amount_before, "{at}：輸入的內容消失了");
+                assert!(
+                    amount(&ed) >= amount_before,
+                    "{at}：輸入的內容消失了\n之前 {before:?}\n之後 {after:?}"
+                );
             }
             assert_eq!(ed.len(), ed.shared.com.cursor(), "{at}");
         }

@@ -6,7 +6,7 @@
 use std::{collections::BTreeSet, ops::Range};
 
 use super::{
-    CharacterForm, EditorKeyBehavior, SharedState, english,
+    CharacterForm, EditorKeyBehavior, LanguageMode, SharedState, english,
     english_split::{Cell, Lexicon, Reading, split, whole_word},
     instant::Entry,
     press_toneless,
@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     conversion::{Composition, Symbol, full_width_symbol_input},
-    input::KeyboardEvent,
+    input::{KeyState, KeyboardEvent},
     zhuyin::{Bopomofo, Syllable},
 };
 
@@ -30,8 +30,25 @@ enum Source {
 pub(super) struct Typed {
     cells: Vec<Cell>,
     sources: Vec<Source>,
+    /// 原本每個符號開始的位置。沒有被英文切開的音節要維持原樣。
+    starts: BTreeSet<usize>,
     /// 按空白鍵之後第一格的位置。
     breaks: BTreeSet<usize>,
+}
+
+/// 聲調與其他注音鍵顯示為 `#`，文字符號顯示為原本的文字。
+#[cfg(test)]
+impl std::fmt::Display for Typed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (cell, source) in self.cells.iter().zip(&self.sources) {
+            match (cell, source) {
+                (Cell::Letter(ch), _) => write!(f, "{ch}")?,
+                (_, Source::Symbol(symbol)) => write!(f, "{}", symbol.to_char().unwrap())?,
+                _ => f.write_str("#")?,
+            }
+        }
+        Ok(())
+    }
 }
 
 /// 把一部分按鍵當成英文之後的組字內容。
@@ -72,14 +89,15 @@ impl Lexicon for BuiltIn {
 
 impl Typed {
     fn slice(&self, range: Range<usize>) -> Typed {
+        let inside = |set: &BTreeSet<usize>| {
+            let inside = set.range(range.clone());
+            inside.map(|at| at - range.start).collect()
+        };
         Typed {
             cells: self.cells[range.clone()].to_vec(),
             sources: self.sources[range.clone()].to_vec(),
-            breaks: self
-                .breaks
-                .range(range.clone())
-                .map(|at| at - range.start)
-                .collect(),
+            starts: inside(&self.starts),
+            breaks: inside(&self.breaks),
         }
     }
     /// 範圍內的英文字母。
@@ -90,6 +108,13 @@ impl Typed {
         });
         letters.collect()
     }
+}
+
+/// 是否為使用者輸入的一個英文字母。
+pub(super) fn is_letter(symbol: &Symbol) -> bool {
+    let text = symbol.to_char();
+    text.and_then(|text| ascii_letters(&text))
+        .is_some_and(|letters| letters.len() == 1)
 }
 
 /// 符號中的英文字母，全形視為半形。含有其他文字時回傳 `None`。
@@ -111,6 +136,28 @@ fn bopomofos(syl: Syllable) -> impl Iterator<Item = Bopomofo> {
 }
 
 impl SharedState {
+    pub(super) fn accepts_english_letters(&self) -> bool {
+        self.instant_active()
+            && self.syl.supports_english()
+            && self.options.language_mode == LanguageMode::Chinese
+            && !self.options.easy_symbol_input
+    }
+    /// 處理 Shift＋字母。組字區空白時也留下來，與後面的按鍵一起判斷。
+    pub(super) fn press_english_letter(&mut self, ev: KeyboardEvent) -> Option<EditorKeyBehavior> {
+        let only_shift = ev.is_state_on(KeyState::Shift)
+            && !ev.is_state_on(KeyState::Control)
+            && !ev.is_state_on(KeyState::Alt)
+            && !ev.is_state_on(KeyState::Super);
+        if !only_shift || !ev.ksym.is_atoz() || !self.accepts_english_letters() {
+            return None;
+        }
+        self.settle_syllable();
+        let letter = self.letter_symbol(ev.ksym.to_unicode());
+        if let Symbol::Grapheme(text) = letter {
+            self.insert_grapheme(text);
+        }
+        Some(EditorKeyBehavior::Absorb)
+    }
     /// 記住注音符號是由哪個鍵輸入的。鍵盤排列可能不是 QWERTY，所以只能從按鍵得知。
     pub(super) fn remember_key(&mut self, ev: KeyboardEvent) {
         if ev.has_modifiers() {
@@ -138,6 +185,7 @@ impl SharedState {
             if self.instant.breaks.contains(&at) {
                 typed.breaks.insert(typed.cells.len());
             }
+            typed.starts.insert(typed.cells.len());
             match symbol {
                 Symbol::Syllable(syl) => {
                     for symbol in bopomofos(*syl) {
@@ -209,8 +257,10 @@ impl SharedState {
         let mut at = 0;
         while at < typed.cells.len() {
             let is_break = typed.breaks.contains(&at);
-            if is_break {
+            if is_break || typed.starts.contains(&at) {
                 flush(&mut *syl, &mut out.symbols);
+            }
+            if is_break {
                 out.breaks.insert(out.symbols.len());
             }
             if let Some(word) = words.next_if(|word| word.start == at) {

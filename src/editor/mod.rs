@@ -817,6 +817,12 @@ impl Editor {
             .instant_active()
             .then(|| self.shared.instant_view(self.is_selecting()))
     }
+    /// 即時候選模式是否把 Shift＋字母當成英文字的開頭，留在組字區與後面的按鍵一起判斷。
+    ///
+    /// 前端在這個情況不可為了大寫字母暫時切換成英文模式。
+    pub fn accepts_english_letters(&self) -> bool {
+        self.shared.accepts_english_letters()
+    }
     /// 即時候選模式立即結束組字時應該留下的文字，沒有內容時回傳 `None`。
     ///
     /// 用於組字被其他程式中斷，避免在文件中留下注音。

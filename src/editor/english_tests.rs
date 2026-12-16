@@ -1,7 +1,7 @@
 //! 即時候選模式中英混打的整合測試。
 
 use super::{
-    CharacterForm, ConversionEngineKind, Editor, EditorKeyBehavior, InstantView,
+    CharacterForm, ConversionEngineKind, Editor, EditorKeyBehavior, InstantView, LanguageMode,
     instant_tests::{
         add_phrase, highlight_text, instant_editor, move_to, preedit, press, type_keys, view,
     },
@@ -10,6 +10,7 @@ use super::{
 use crate::{
     conversion::remote::testing::FakeConverter,
     input::{
+        KeyboardEvent,
         keymap::{INVERTED_DVORAK_MAP, map_ascii},
         keysym::*,
     },
@@ -19,7 +20,7 @@ use crate::{
 const SYMBOLS: &str = "ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ";
 
 /// 可以輸入任何字母的編輯器，`words` 為另外加入的詞。
-pub(super) fn english_editor(words: &[(&str, &str)]) -> Editor {
+pub(super) fn english_editor(words: &[(&str, &str)], user_words: &[(&str, &str)]) -> Editor {
     let chars: Vec<_> =
         "八匹媽發搭他那拉哥科喝機七西知吃詩日資疵思衣屋迂啊喔鵝誒哀欸凹歐安恩骯鞥兒"
             .chars()
@@ -28,7 +29,7 @@ pub(super) fn english_editor(words: &[(&str, &str)]) -> Editor {
     let symbols: Vec<_> = SYMBOLS.chars().map(String::from).collect();
     let singles = chars.iter().zip(&symbols).map(|(c, s)| (&**c, &**s));
     let entries: Vec<_> = words.iter().copied().chain(singles).collect();
-    instant_editor(&entries, &[])
+    instant_editor(&entries, user_words)
 }
 
 pub(super) const SENTENCE: &[(&str, &str)] = &[
@@ -51,7 +52,7 @@ fn is_chinese(text: &str) -> bool {
 
 #[test]
 fn known_word_is_first() {
-    let mut ed = english_editor(&[]);
+    let mut ed = english_editor(&[], &[]);
     type_keys(&mut ed, "google");
     let shown = view(&ed);
     assert_eq!("google", shown.items[0]);
@@ -62,7 +63,7 @@ fn known_word_is_first() {
 
 #[test]
 fn chinese_word_wins_over_english() {
-    let mut ed = english_editor(&[("日子", "ㄖˋ ㄗ˙")]);
+    let mut ed = english_editor(&[("日子", "ㄖˋ ㄗ˙")], &[]);
     type_keys(&mut ed, "by");
     assert_eq!(["日子", "by"], items(&ed)[..2]);
     assert_eq!("ㄖ ㄗ", preedit(&ed));
@@ -79,7 +80,7 @@ fn unknown_word_is_last_on_first_page() {
         ("師", "ㄕ"),
         ("獅", "ㄕ"),
     ];
-    let mut ed = english_editor(words);
+    let mut ed = english_editor(words, &[]);
     options(&mut ed);
     type_keys(&mut ed, "gqzrv");
     let shown = items(&ed);
@@ -93,7 +94,7 @@ fn unknown_word_is_last_on_first_page() {
 
 #[test]
 fn english_inside_a_sentence() {
-    let mut ed = english_editor(SENTENCE);
+    let mut ed = english_editor(SENTENCE, &[]);
     type_keys(&mut ed, "rup wu0 meetinge93fu6");
     let shown = view(&ed);
     assert_eq!("今天meeting改期", shown.items[0]);
@@ -103,7 +104,7 @@ fn english_inside_a_sentence() {
 
 #[test]
 fn leading_word_is_offered_when_more_follows() {
-    let mut ed = english_editor(SENTENCE);
+    let mut ed = english_editor(SENTENCE, &[]);
     type_keys(&mut ed, "google");
     assert_eq!(1, items(&ed).iter().filter(|it| *it == "google").count());
     type_keys(&mut ed, "e93");
@@ -113,7 +114,7 @@ fn leading_word_is_offered_when_more_follows() {
 
 #[test]
 fn first_letter_absorbed_by_previous_syllable() {
-    let mut ed = english_editor(SENTENCE);
+    let mut ed = english_editor(SENTENCE, &[]);
     // j 與 i 原本會合成 ㄨㄛ
     type_keys(&mut ed, "jiphone");
     assert!(["我iphone", "屋iphone"].contains(&&*items(&ed)[0]));
@@ -122,7 +123,7 @@ fn first_letter_absorbed_by_previous_syllable() {
 
 #[test]
 fn last_letter_absorbed_by_next_syllable() {
-    let mut ed = english_editor(&[("公", "ㄍㄨㄥ"), ("翁", "ㄨㄥ")]);
+    let mut ed = english_editor(&[("公", "ㄍㄨㄥ"), ("翁", "ㄨㄥ")], &[]);
     // 最後的 e 原本會與後面合成 ㄍㄨㄥ
     type_keys(&mut ed, "googlej/");
     assert_eq!("google翁", items(&ed)[0]);
@@ -132,22 +133,22 @@ fn last_letter_absorbed_by_next_syllable() {
 #[test]
 fn space_between_english_words_is_kept() {
     for keys in ["good morning", "good  morning", "good morning "] {
-        let mut ed = english_editor(&[]);
+        let mut ed = english_editor(&[], &[]);
         type_keys(&mut ed, keys);
         assert_eq!("good morning", items(&ed)[0], "{keys}");
         assert_eq!("good morning", preedit(&ed), "{keys}");
     }
-    let mut ed = english_editor(&[]);
+    let mut ed = english_editor(&[], &[]);
     type_keys(&mut ed, "good ");
     assert_eq!("good", items(&ed)[0]);
-    let mut ed = english_editor(SENTENCE);
+    let mut ed = english_editor(SENTENCE, &[]);
     type_keys(&mut ed, "google ji3");
     assert_eq!("google我", items(&ed)[0]);
 }
 
 #[test]
 fn dvorak_uses_visible_letters() {
-    let mut ed = english_editor(&[]);
+    let mut ed = english_editor(&[], &[]);
     for key in "google".bytes() {
         ed.process_keyevent(map_ascii(&INVERTED_DVORAK_MAP, key));
     }
@@ -156,7 +157,7 @@ fn dvorak_uses_visible_letters() {
 
 #[test]
 fn other_layouts_are_unchanged() {
-    let mut ed = english_editor(&[]);
+    let mut ed = english_editor(&[], &[]);
     ed.set_syllable_editor(Box::new(Ibm::new()));
     type_keys(&mut ed, "google");
     assert!(items(&ed).iter().all(|it| is_chinese(it)));
@@ -164,7 +165,7 @@ fn other_layouts_are_unchanged() {
 
 #[test]
 fn fullwidth_mode_outputs_fullwidth() {
-    let mut ed = english_editor(&[]);
+    let mut ed = english_editor(&[], &[]);
     ed.set_editor_options(|opt| opt.character_form = CharacterForm::Fullwidth);
     type_keys(&mut ed, "google");
     assert_eq!("ｇｏｏｇｌｅ", items(&ed)[0]);
@@ -172,7 +173,7 @@ fn fullwidth_mode_outputs_fullwidth() {
 
 #[test]
 fn highlight_survives_space() {
-    let mut ed = english_editor(&[("日子", "ㄖˋ ㄗ˙")]);
+    let mut ed = english_editor(&[("日子", "ㄖˋ ㄗ˙")], &[]);
     type_keys(&mut ed, "by");
     press(&mut ed, SYM_RIGHT);
     let before: InstantView = view(&ed);
@@ -183,7 +184,7 @@ fn highlight_survives_space() {
 
 #[test]
 fn enter_commits_english() {
-    let mut ed = english_editor(&[]);
+    let mut ed = english_editor(&[], &[]);
     type_keys(&mut ed, "google");
     assert_eq!(EditorKeyBehavior::Commit, press(&mut ed, SYM_RETURN));
     assert_eq!("google", ed.display_commit());
@@ -193,7 +194,7 @@ fn enter_commits_english() {
 
 #[test]
 fn leading_english_is_confirmed_then_rest_converts() {
-    let mut ed = english_editor(SENTENCE);
+    let mut ed = english_editor(SENTENCE, &[]);
     type_keys(&mut ed, "googlee93fu6");
     assert_eq!("google改期", items(&ed)[0]);
     move_to(&mut ed, "google");
@@ -208,7 +209,7 @@ fn leading_english_is_confirmed_then_rest_converts() {
 
 #[test]
 fn rest_stays_editable_after_confirming_english() {
-    let mut ed = english_editor(SENTENCE);
+    let mut ed = english_editor(SENTENCE, &[]);
     // 最後的 ㄍㄞ 還沒打完，確認前面之後要能繼續打聲調
     type_keys(&mut ed, "googlee9");
     move_to(&mut ed, "google");
@@ -220,7 +221,7 @@ fn rest_stays_editable_after_confirming_english() {
 
 #[test]
 fn second_english_word_is_found_after_confirming_the_first() {
-    let mut ed = english_editor(SENTENCE);
+    let mut ed = english_editor(SENTENCE, &[]);
     type_keys(&mut ed, "google ji3meeting");
     assert_eq!("google我meeting", items(&ed)[0]);
     move_to(&mut ed, "google");
@@ -233,7 +234,7 @@ fn second_english_word_is_found_after_confirming_the_first() {
 
 #[test]
 fn backspace_restores_confirmed_english() {
-    let mut ed = english_editor(SENTENCE);
+    let mut ed = english_editor(SENTENCE, &[]);
     type_keys(&mut ed, "googlee93");
     move_to(&mut ed, "google");
     press(&mut ed, SYM_RETURN);
@@ -256,11 +257,11 @@ fn backspace_restores_confirmed_english() {
 
 #[test]
 fn backspace_reevaluates() {
-    let mut ed = english_editor(SENTENCE);
+    let mut ed = english_editor(SENTENCE, &[]);
     type_keys(&mut ed, "ji3meetingx");
     press(&mut ed, SYM_BACKSPACE);
     assert!(items(&ed)[0].ends_with("meeting"));
-    let mut ed = english_editor(&[]);
+    let mut ed = english_editor(&[], &[]);
     type_keys(&mut ed, "good ");
     for _ in 0.."good".len() {
         press(&mut ed, SYM_BACKSPACE);
@@ -273,7 +274,7 @@ fn backspace_reevaluates() {
 
 #[test]
 fn choosing_chinese_keeps_it() {
-    let mut ed = english_editor(&[]);
+    let mut ed = english_editor(&[], &[]);
     type_keys(&mut ed, "google");
     press(&mut ed, SYM_RIGHT);
     let chosen = highlight_text(&ed);
@@ -284,14 +285,14 @@ fn choosing_chinese_keeps_it() {
 
 #[test]
 fn interrupted_text_contains_english() {
-    let mut ed = english_editor(SENTENCE);
+    let mut ed = english_editor(SENTENCE, &[]);
     type_keys(&mut ed, "rup wu0 meeting");
     assert_eq!(Some("今天meeting".to_owned()), ed.instant_final_text());
 }
 
 #[test]
 fn long_input_with_english_is_confirmed() {
-    let mut ed = english_editor(SENTENCE);
+    let mut ed = english_editor(SENTENCE, &[]);
     ed.set_editor_options(|opt| opt.auto_commit_threshold = 100);
     type_keys(&mut ed, "google ");
     for _ in 0..40 {
@@ -308,7 +309,7 @@ fn long_input_with_english_is_confirmed() {
 
 #[test]
 fn add_phrase_with_english_is_refused() {
-    let mut ed = english_editor(&[]);
+    let mut ed = english_editor(&[], &[]);
     type_keys(&mut ed, "google");
     assert_eq!(EditorKeyBehavior::Bell, add_phrase(&mut ed, 2));
     assert!(ed.notification().contains("加詞失敗"));
@@ -318,7 +319,7 @@ fn add_phrase_with_english_is_refused() {
 
 #[test]
 fn english_is_not_sent_to_remote() {
-    let mut ed = english_editor(SENTENCE);
+    let mut ed = english_editor(SENTENCE, &[]);
     ed.set_editor_options(|opt| opt.conversion_engine = ConversionEngineKind::GoogleEngine);
     let fake = FakeConverter::default();
     ed.set_remote_converter(fake.boxed());
@@ -328,4 +329,111 @@ fn english_is_not_sent_to_remote() {
     type_keys(&mut ed, "ing");
     assert_eq!("我meeting", items(&ed)[0]);
     assert_eq!(0, fake.take_sent().len());
+}
+
+const SHIRT: &[(&str, &str)] = &[("需", "ㄒㄩ"), ("恤", "ㄒㄩˋ"), ("續", "ㄒㄩˋ")];
+
+#[test]
+fn capital_word_is_english() {
+    let mut ed = english_editor(&[], &[]);
+    for (keys, shown) in [("C", "C"), ("l", "Cl"), ("a", "Cla")] {
+        assert_eq!(EditorKeyBehavior::Absorb, type_keys(&mut ed, keys));
+        assert_eq!(shown, items(&ed)[0]);
+    }
+    type_keys(&mut ed, "ude");
+    assert_eq!("Claude", items(&ed)[0]);
+    assert_eq!("Claude", preedit(&ed));
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("Claude", ed.display_commit());
+    // 詞表沒有的字也可以
+    type_keys(&mut ed, "Xqzrv");
+    assert_eq!("Xqzrv", items(&ed)[0]);
+}
+
+#[test]
+fn capital_before_chinese() {
+    let mut ed = english_editor(SHIRT, &[]);
+    type_keys(&mut ed, "Tvm");
+    let shown = items(&ed);
+    assert!(shown[0].starts_with('T') && shown[0].chars().count() == 2);
+    assert_eq!("Tvm", shown[1]);
+    move_to(&mut ed, "T恤");
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("T恤", ed.display_commit());
+    type_keys(&mut ed, "Tvm4");
+    assert!(["T恤", "T續"].contains(&&*items(&ed)[0]));
+    assert_eq!("Tㄒㄩˋ", preedit(&ed));
+}
+
+#[test]
+fn word_after_capital_can_be_confirmed_first() {
+    let words = [SHIRT, &[("衫", "ㄕㄢ")]].concat();
+    let mut ed = english_editor(&words, &[]);
+    type_keys(&mut ed, "Tvm4g0");
+    move_to(&mut ed, "T恤");
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("T恤ㄕㄢ", preedit(&ed));
+    press(&mut ed, SYM_BACKSPACE);
+    press(&mut ed, SYM_BACKSPACE);
+    press(&mut ed, SYM_BACKSPACE);
+    assert_eq!("Tㄒㄩˋ", preedit(&ed));
+    assert_eq!(0, view(&ed).confirmed_len);
+}
+
+#[test]
+fn capital_alone_commits_on_enter() {
+    let mut ed = english_editor(&[], &[]);
+    assert_eq!(EditorKeyBehavior::Absorb, type_keys(&mut ed, "A"));
+    assert_eq!("A", preedit(&ed));
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("A", ed.display_commit());
+    type_keys(&mut ed, "A");
+    press(&mut ed, SYM_BACKSPACE);
+    assert_eq!("", preedit(&ed));
+}
+
+#[test]
+fn capital_after_chinese() {
+    let mut ed = english_editor(SENTENCE, &[]);
+    type_keys(&mut ed, "ji3Claude");
+    assert_eq!("我Claude", items(&ed)[0]);
+    type_keys(&mut ed, " e93");
+    assert_eq!("我Claude改", items(&ed)[0]);
+}
+
+#[test]
+fn english_mode_is_unchanged() {
+    let mut ed = english_editor(&[], &[]);
+    ed.set_editor_options(|opt| opt.language_mode = LanguageMode::English);
+    assert_eq!(EditorKeyBehavior::Commit, type_keys(&mut ed, "A"));
+    assert_eq!("A", ed.display_commit());
+}
+
+#[test]
+fn easy_symbols_still_work() {
+    let mut ed = english_editor(&[], &[]);
+    ed.set_editor_options(|opt| opt.easy_symbol_input = true);
+    assert!(!ed.accepts_english_letters());
+    assert_eq!(EditorKeyBehavior::Commit, type_keys(&mut ed, "A"));
+}
+
+#[test]
+fn control_letter_is_not_english() {
+    let mut ed = english_editor(&[], &[]);
+    let mut event = map_ascii(&INVERTED_DVORAK_MAP, b'A');
+    event.state |= KeyboardEvent::builder().control().build().state;
+    ed.process_keyevent(event);
+    assert_eq!("", preedit(&ed));
+}
+
+#[test]
+fn syllables_untouched_by_english_stay_the_same() {
+    let mut ed = english_editor(&[("人", "ㄖㄣˊ")], &[]);
+    // 切換中英文會結束音節，之後的 ㄣ 是另一個音節
+    type_keys(&mut ed, "b");
+    for mode in [LanguageMode::English, LanguageMode::Chinese] {
+        ed.set_editor_options(|opt| opt.language_mode = mode);
+    }
+    type_keys(&mut ed, "p meeting");
+    assert_eq!("ㄖ ㄣmeeting", preedit(&ed));
 }
