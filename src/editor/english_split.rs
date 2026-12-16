@@ -55,6 +55,8 @@ enum Verdict {
     KnownWord,
     /// 只有一個大寫字母，例如英文的 `I`，或是「A 方案」。
     Capital,
+    /// 只有一個 `a` 或 `i`，旁邊確定是英文時才是英文。
+    Article,
 }
 
 /// 找出應該當成英文的部分。`breaks` 為每次按空白鍵之後第一格的位置，
@@ -70,27 +72,59 @@ pub(crate) fn split(
         .into_iter()
         .map(|token| (judge(cells, token.clone(), lexicon, chinese), token))
         .collect();
-    // 只隔著空白鍵的前後都是英文時，`you` 這類同時是中文詞的字也是英文
-    let touches = |(verdict, token): &(Verdict, Range<usize>), at: usize| match verdict {
-        Verdict::Certain(words) => words.iter().any(|word| word.start == at || word.end == at),
-        Verdict::KnownWord | Verdict::Capital => token.start == at || token.end == at,
-    };
-    let mut found = Words::default();
+    let is_after_english =
+        |token: &Range<usize>| token.start == 0 && after_english && breaks.contains(&0);
+    let mut english: Vec<Range<usize>> = vec![];
+    let mut undecided = vec![];
     for (at, (verdict, token)) in tokens.iter().enumerate() {
-        let linked = token.start == 0 && after_english && breaks.contains(&0)
-            || at > 0 && touches(&tokens[at - 1], token.start)
-            || tokens.get(at + 1).is_some_and(|it| touches(it, token.end));
+        // 隔著空白鍵的前後都像英文時，`you` 這類同時是中文詞的字也是英文
+        let looks_english = |other: &(Verdict, Range<usize>)| {
+            (other.1.start == token.end || other.1.end == token.start)
+                && matches!(other.0, Verdict::KnownWord | Verdict::Capital)
+        };
+        let linked = at > 0 && looks_english(&tokens[at - 1])
+            || tokens.get(at + 1).is_some_and(looks_english);
         match verdict {
-            Verdict::Certain(words) => found.english.extend_from_slice(words),
-            Verdict::KnownWord if linked || !chinese.is_single_word(token.clone()) => {
-                found.english.push(token.clone());
-            }
-            Verdict::KnownWord => found.uncertain.push(token.clone()),
-            Verdict::Capital if linked => found.english.push(token.clone()),
-            Verdict::Capital => {}
+            Verdict::Certain(words) => english.extend_from_slice(words),
+            Verdict::KnownWord | Verdict::Capital if linked => english.push(token.clone()),
+            _ => undecided.push((verdict, token)),
         }
     }
-    found
+    // 旁邊已經確定是英文的也是英文，一直推到沒有變化為止
+    let spread = |undecided: &mut Vec<(&Verdict, &Range<usize>)>, english: &mut Vec<_>| {
+        let mut changed = true;
+        while changed {
+            changed = false;
+            undecided.retain(|(_, token)| {
+                let touches =
+                    |word: &Range<usize>| word.end == token.start || word.start == token.end;
+                let linked = is_after_english(token) || english.iter().any(touches);
+                if linked {
+                    english.push((*token).clone());
+                    changed = true;
+                }
+                !linked
+            });
+        }
+    };
+    spread(&mut undecided, &mut english);
+    // 需要轉換的最後才詢問，結果也可能影響旁邊的字
+    undecided.retain(|(verdict, token)| {
+        let certain =
+            matches!(verdict, Verdict::KnownWord) && !chinese.is_single_word((*token).clone());
+        if certain {
+            english.push((*token).clone());
+        }
+        !certain
+    });
+    spread(&mut undecided, &mut english);
+    let uncertain = undecided
+        .into_iter()
+        .filter(|(verdict, _)| matches!(verdict, Verdict::KnownWord))
+        .map(|(_, token)| token.clone())
+        .collect();
+    english.sort_by_key(|word| word.start);
+    Words { english, uncertain }
 }
 
 fn judge(
@@ -105,6 +139,9 @@ fn judge(
         && text.len() < MIN_WHOLE
     {
         return Verdict::Capital;
+    }
+    if matches!(whole.as_deref(), Some("a" | "i")) {
+        return Verdict::Article;
     }
     if let Some(text) = whole.filter(|text| text.len() >= MIN_WHOLE)
         && text.starts_with(|ch: char| ch.is_ascii_lowercase())
@@ -344,6 +381,13 @@ mod tests {
         assert_eq!((vec![], all(&["you", "by"])), words("you，by"));
         assert_eq!((all(&["meet"]), all(&["you"])), words("meet3 you"));
         assert_eq!((vec![], vec![]), words("A az;"));
+        // 單獨的 a 與 i 不能互相當成依據
+        assert_eq!((all(&["meet", "a", "by"]), vec![]), words("3meet a by"));
+        assert_eq!(
+            (all(&["google", "a"]), vec![]),
+            cut_all("google a", Loose, &[])
+        );
+        assert_eq!((vec![], vec![]), words("i a"));
     }
 
     #[test]

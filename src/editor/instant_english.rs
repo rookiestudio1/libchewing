@@ -145,6 +145,10 @@ impl Typed {
     }
 }
 
+fn is_space(symbol: &Symbol) -> bool {
+    matches!(symbol, Symbol::Grapheme(text) if text == " " || text == "　")
+}
+
 /// 是否為使用者輸入的一個英文字母。
 pub(super) fn is_letter(symbol: &Symbol) -> bool {
     let text = symbol.to_char();
@@ -402,10 +406,29 @@ impl SharedState {
             text.and_then(|text| ascii_letters(&text))
                 .is_some_and(|letters| letters.len() > 1)
         };
-        if !self.com.symbols()[from..].iter().any(is_word) {
+        // 確認時加在兩個英文字之間的空格，還原成按過空白鍵的位置
+        let mut full = self.with_pending_syllable();
+        let before = full.len();
+        let mut breaks = BTreeSet::new();
+        let mut at = from;
+        for (old, symbol) in (from..).zip(full.symbols()[from..].to_vec()) {
+            if self.instant.breaks.contains(&old) {
+                breaks.insert(at);
+                if is_space(&symbol) {
+                    full.remove(at);
+                    continue;
+                }
+            }
+            at += 1;
+        }
+        if self.instant.breaks.contains(&self.com.len()) && self.syl.is_empty() {
+            breaks.insert(at);
+        }
+        if full.len() == before && !full.symbols()[from..].iter().any(is_word) {
             return;
         }
-        let full = self.with_pending_syllable();
+        self.instant.breaks.retain(|at| *at < from);
+        self.instant.breaks.extend(breaks);
         if let Some(typed) = self.typed(&full.symbols()[from..], from) {
             self.apply(&self.mix(&typed, &[]));
         }
@@ -456,7 +479,10 @@ impl SharedState {
         let pieces = chinese.map_or(&[][..], |entry| &entry.pieces);
         let chinese: Vec<_> = pieces
             .iter()
-            .map(|(span, _)| starts[span.start - from]..starts[span.end - from])
+            .filter_map(|(span, _)| {
+                let cell = |at: usize| starts.get(at.checked_sub(from)?).copied();
+                Some(cell(span.start)?..cell(span.end)?)
+            })
             .collect();
         let reading = ChineseReading {
             shared: self,

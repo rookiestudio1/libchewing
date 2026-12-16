@@ -2,7 +2,8 @@
 
 use super::{
     ConversionEngineKind, Editor, EditorBuilder, EditorKeyBehavior, InstantView, LanguageMode,
-    SymbolSelector, UserPhraseAddDirection, english_tests::english_editor,
+    SymbolSelector, UserPhraseAddDirection,
+    english_tests::english_editor,
     instant::Confirmed,
     testing::{Lcg, syllables, words},
     zhuyin_layout::Hsu,
@@ -734,7 +735,8 @@ fn random_keys_keep_invariants() {
     let typed = b"5e5eb5j/eji6bp6wu01/67 34<>AZ`";
     let words = [
         "google", "meeting ", "by", "good ", "morning", "iphone", "Claude", "T", "vm4", "A", "xqz",
-        "ji3", "rup ", "wu0 ", "e93", "you ", "a", "k", "j", "u", "p",
+        "ji3", "rup ", "wu0 ", "e93", "you ", "how ", "I ", "a ", "i ", " ", "a", "k", "j", "u",
+        "p",
     ];
     // 可用環境變數指定「起點,數量」執行更多組
     let range = std::env::var("CHEWING_FUZZ_SEEDS").unwrap_or("0,15".into());

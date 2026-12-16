@@ -613,3 +613,49 @@ fn choosing_english_in_a_sentence_is_remembered() {
     assert_eq!("我you", first(&mut ed, "ji3 you"));
     assert_eq!("you", first(&mut ed, "you"));
 }
+
+#[test]
+fn long_english_sentence_stays_english() {
+    let more = &[
+        ("一年", "ㄧ ㄋㄧㄢˊ"),
+        ("誰", "ㄕㄟˊ"),
+        ("美術館", "ㄇㄟˇ ㄕㄨˋ ㄍㄨㄢˇ"),
+    ];
+    let words = [SENTENCE, COMMON, more].concat();
+    let mut ed = english_editor(&words, &[]);
+    // 超過 30 個音節，前面的字會自動確認
+    let keys = "let us go to the office at your age and have a meeting with us";
+    type_keys(&mut ed, keys);
+    assert!(view(&ed).confirmed_len > 0);
+    assert_eq!(keys, preedit(&ed));
+    press(&mut ed, SYM_RETURN);
+    assert_eq!(keys, ed.display_commit());
+}
+
+#[test]
+fn lone_a_and_i_follow_their_neighbors() {
+    let words = [SENTENCE, COMMON].concat();
+    for keys in ["have a meeting", "i love you", "google a"] {
+        let mut ed = english_editor(&words, &[]);
+        type_keys(&mut ed, keys);
+        assert_eq!(keys, items(&ed)[0]);
+    }
+    let mut ed = english_editor(&words, &[]);
+    type_keys(&mut ed, "a ji3");
+    assert!(is_chinese(&items(&ed)[0]));
+}
+
+#[test]
+fn space_typed_in_english_mode_is_kept() {
+    let mut ed = english_editor(SENTENCE, &[]);
+    let set = |ed: &mut Editor, mode| ed.set_editor_options(|opt| opt.language_mode = mode);
+    // 空白鍵結束音節之後，在同一個位置以英文模式輸入空格
+    type_keys(&mut ed, "ji3 ");
+    set(&mut ed, LanguageMode::English);
+    type_keys(&mut ed, " ");
+    set(&mut ed, LanguageMode::Chinese);
+    type_keys(&mut ed, "google");
+    assert_eq!("我 google", items(&ed)[0]);
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("我 google", ed.display_commit());
+}
