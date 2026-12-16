@@ -213,6 +213,10 @@ impl InstantState {
     pub(crate) fn from(&self) -> usize {
         self.confirmed.last().map_or(0, |c| c.span.end)
     }
+    /// 第一個候選是否含有英文。
+    pub(super) fn shows_english(&self) -> bool {
+        self.entries.first().is_some_and(|it| it.mixed.is_some())
+    }
 }
 
 impl SharedState {
@@ -287,6 +291,7 @@ impl SharedState {
                 self.com.remove_before_cursor();
             } else {
                 self.com.remove_selections(last.span);
+                self.restore_typed_keys();
             }
         }
         let len = self.com.len();
@@ -351,6 +356,9 @@ impl SharedState {
             .iter()
             .map(Symbol::to_syllable)
             .collect::<Option<Vec<_>>>()?;
+        if self.instant.shows_english() {
+            return None;
+        }
         let confirmed = &self.instant.confirmed;
         let confirmed = confirmed.iter().map(|c| (&c.span, &*c.text));
         let sentence = self.instant.entries.first().into_iter();
@@ -448,7 +456,7 @@ impl SharedState {
         self.syl.clear();
         self.instant = InstantState::default();
     }
-    fn confirmed_text(&self) -> String {
+    pub(super) fn confirmed_text(&self) -> String {
         let confirmed = &self.instant.confirmed;
         confirmed.iter().map(|c| &*c.text).collect()
     }
@@ -464,6 +472,9 @@ impl SharedState {
             }
             return EditorKeyBehavior::Bell;
         };
+        if let Some(mixed) = &entry.mixed {
+            return self.confirm_mixed(mixed, entry.pieces.clone(), entry.text.clone());
+        }
         let end = entry.pieces.last().map_or(from, |(span, _)| span.end);
         let covers_pending = self.syl.is_empty() || end > self.com.len();
         if end >= self.com.len() && covers_pending {
@@ -472,7 +483,7 @@ impl SharedState {
         self.confirm_pieces(entry.pieces, entry.text);
         EditorKeyBehavior::Absorb
     }
-    fn confirm_pieces(&mut self, pieces: Vec<(Range<usize>, String)>, text: String) {
+    pub(super) fn confirm_pieces(&mut self, pieces: Vec<(Range<usize>, String)>, text: String) {
         let from = self.instant.from();
         let end = pieces.last().map_or(from, |(span, _)| span.end);
         for (span, text) in pieces {
@@ -490,6 +501,7 @@ impl SharedState {
         self.com.move_cursor_to_end();
         self.refresh_instant();
         while self.unconfirmed_syllables() > MAX_UNCONFIRMED {
+            self.apply_mixed_sentence();
             let Some((span, text)) = self
                 .instant
                 .entries
@@ -501,6 +513,7 @@ impl SharedState {
                 break;
             };
             self.confirm_pieces(vec![(span, text.clone())], text);
+            self.restore_typed_keys();
             self.refresh_instant();
         }
         if self.last_key_behavior == EditorKeyBehavior::Absorb {
@@ -671,7 +684,7 @@ impl SharedState {
         }
     }
     /// 組字區加上未完成的音節。不成立的音節不加入。
-    fn with_pending_syllable(&self) -> Composition {
+    pub(super) fn with_pending_syllable(&self) -> Composition {
         let mut full = self.com.to_composition();
         let pending = self.syl.read();
         if self.is_known_syllable(pending) {

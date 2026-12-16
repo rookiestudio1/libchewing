@@ -401,7 +401,7 @@ fn set_language(ed: &mut Editor, mode: LanguageMode) {
 }
 
 /// Ctrl+數字加詞。
-fn add_phrase(ed: &mut Editor, len: u8) -> EditorKeyBehavior {
+pub(super) fn add_phrase(ed: &mut Editor, len: u8) -> EditorKeyBehavior {
     let mut event = map_ascii(&QWERTY_MAP, b'0' + len);
     event.state = KeyboardEvent::builder().control().build().state;
     ed.process_keyevent(event)

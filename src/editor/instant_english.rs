@@ -6,7 +6,7 @@
 use std::{collections::BTreeSet, ops::Range};
 
 use super::{
-    CharacterForm, SharedState, english,
+    CharacterForm, EditorKeyBehavior, SharedState, english,
     english_split::{Cell, Lexicon, Reading, split, whole_word},
     instant::Entry,
     press_toneless,
@@ -37,8 +37,6 @@ pub(super) struct Typed {
 /// 把一部分按鍵當成英文之後的組字內容。
 #[derive(Debug, Clone, Default)]
 pub(super) struct Mixed {
-    /// 哪些格當成英文。
-    pub(super) english: Vec<Range<usize>>,
     /// 未確認的內容，一個英文字是一個文字符號。
     pub(super) symbols: Vec<Symbol>,
     /// 按空白鍵的位置，以 `symbols` 的索引表示。
@@ -193,10 +191,7 @@ impl SharedState {
     }
     /// 把 `english` 當成英文，其餘的按鍵重新組成音節。
     pub(super) fn mix(&self, typed: &Typed, english: &[Range<usize>]) -> Mixed {
-        let mut out = Mixed {
-            english: english.to_vec(),
-            ..Mixed::default()
-        };
+        let mut out = Mixed::default();
         let mut syl = self.syl.clone();
         syl.clear();
         let flush = |syl: &mut dyn super::SyllableEditor, symbols: &mut Vec<Symbol>| {
@@ -256,6 +251,70 @@ impl SharedState {
             out.breaks.insert(out.symbols.len());
         }
         out
+    }
+    /// 確認含英文的候選。涵蓋全部內容時送出，否則留在組字區。
+    pub(super) fn confirm_mixed(
+        &mut self,
+        mixed: &Mixed,
+        pieces: Vec<(Range<usize>, String)>,
+        text: String,
+    ) -> EditorKeyBehavior {
+        let from = self.instant.from();
+        let end = pieces.last().map_or(from, |(span, _)| span.end);
+        let covers_pending = self.syl.is_empty() || self.is_known_syllable(self.syl.read());
+        if end == from + mixed.symbols.len() && covers_pending {
+            return self.commit_text(self.confirmed_text() + &text);
+        }
+        self.apply(mixed);
+        self.confirm_pieces(pieces, text);
+        EditorKeyBehavior::Absorb
+    }
+    /// 第一個候選含英文時，讓組字區的內容與它一致，才能以詞為單位確認。
+    pub(super) fn apply_mixed_sentence(&mut self) {
+        let first = self.instant.entries.first();
+        if let Some(mixed) = first.and_then(|entry| entry.mixed.clone()) {
+            self.apply(&mixed);
+        }
+    }
+    /// 把未確認的英文字變回注音，讓它可以修改，並重新判斷是不是英文。
+    pub(super) fn restore_typed_keys(&mut self) {
+        let from = self.instant.from();
+        let is_word = |symbol: &Symbol| {
+            let text = symbol.to_char();
+            text.and_then(|text| ascii_letters(&text))
+                .is_some_and(|letters| letters.len() > 1)
+        };
+        if !self.com.symbols()[from..].iter().any(is_word) {
+            return;
+        }
+        let full = self.with_pending_syllable();
+        if let Some(typed) = self.typed(&full.symbols()[from..], from) {
+            self.apply(&self.mix(&typed, &[]));
+        }
+    }
+    /// 以 `mixed` 取代未確認的內容，最後一個音節還沒打完時仍可繼續輸入。
+    fn apply(&mut self, mixed: &Mixed) {
+        let from = self.instant.from();
+        self.com.move_cursor_to_end();
+        while self.com.len() > from {
+            self.com.remove_before_cursor();
+        }
+        let pending = self.is_known_syllable(self.syl.read());
+        if pending {
+            self.syl.clear();
+        }
+        for (at, symbol) in mixed.symbols.iter().enumerate() {
+            match symbol {
+                Symbol::Syllable(syl) if pending && at + 1 == mixed.symbols.len() => {
+                    self.syl.load(*syl);
+                }
+                Symbol::Syllable(_) => self.com.insert(symbol.clone()),
+                Symbol::Grapheme(text) => self.insert_grapheme(text),
+            }
+        }
+        self.instant.breaks.retain(|at| *at < from);
+        let breaks = mixed.breaks.iter().map(|at| from + at);
+        self.instant.breaks.extend(breaks);
     }
     /// 這段按鍵當成中文時有多合理。
     fn reading(&self, typed: &Typed, range: Range<usize>) -> Reading {

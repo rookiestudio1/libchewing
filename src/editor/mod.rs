@@ -527,6 +527,8 @@ impl Editor {
             && self.shared.nth_conversion == 0
             // 使用者移動反白後，候選不可自行改變
             && (!self.shared.instant_active() || self.shared.instant.highlight == 0)
+            // 英文不是注音，不可送到遠端
+            && !(self.shared.instant_active() && self.shared.instant.shows_english())
             && !state.is::<Selecting>()
             && !state.is::<QuickSelect>()
     }
