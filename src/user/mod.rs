@@ -2,11 +2,13 @@
 
 pub(crate) mod corrections;
 pub(crate) mod dict;
+pub(crate) mod english;
 pub(crate) mod history;
 pub(crate) mod migrate;
 
 pub use self::corrections::{CorrectionIter, CorrectionMarks, CorrectionRecord, CorrectionView};
 pub use self::dict::{UserDict, UserDictEntry, UserDictError, UserDictIter};
+pub use self::english::ChosenWords;
 pub use self::history::{
     BiEntry, BiEntryIter, UniEntry, UniEntryIter, UserHistory, UserHistoryError, UserHistoryParam,
 };

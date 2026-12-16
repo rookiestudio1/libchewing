@@ -14,6 +14,7 @@ use crate::{
         keymap::{INVERTED_DVORAK_MAP, map_ascii},
         keysym::*,
     },
+    user::ChosenWords,
 };
 
 /// 每個注音符號各一個字，讓每個按鍵都成立，與正式的詞典相同。
@@ -436,4 +437,80 @@ fn syllables_untouched_by_english_stay_the_same() {
     }
     type_keys(&mut ed, "p meeting");
     assert_eq!("ㄖ ㄣmeeting", preedit(&ed));
+}
+
+const DAYS: &[(&str, &str)] = &[("日子", "ㄖˋ ㄗ˙")];
+
+/// 選取候選並送出。
+fn commit(ed: &mut Editor, keys: &str, text: &str) {
+    type_keys(ed, keys);
+    move_to(ed, text);
+    assert_eq!(EditorKeyBehavior::Commit, press(ed, SYM_RETURN));
+    assert_eq!(text, ed.display_commit());
+}
+
+/// 輸入後第一個候選，並清空組字區。
+fn first(ed: &mut Editor, keys: &str) -> String {
+    type_keys(ed, keys);
+    let first = items(ed)[0].clone();
+    press(ed, SYM_ESC);
+    first
+}
+
+#[test]
+fn choosing_second_makes_it_first_until_chinese_is_chosen() {
+    let mut ed = english_editor(DAYS, &[]);
+    assert_eq!("日子", first(&mut ed, "by"));
+    commit(&mut ed, "by", "by");
+    assert_eq!("by", first(&mut ed, "by"));
+    commit(&mut ed, "by", "日子");
+    assert_eq!("日子", first(&mut ed, "by"));
+}
+
+#[test]
+fn unknown_word_is_remembered() {
+    let mut ed = english_editor(SENTENCE, &[]);
+    commit(&mut ed, "gqzrv", "gqzrv");
+    assert_eq!("gqzrv", first(&mut ed, "gqzrv"));
+    assert_eq!("我gqzrv改", first(&mut ed, "ji3gqzrve93"));
+}
+
+#[test]
+fn chosen_words_are_kept_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("english_words.txt");
+    let open = || {
+        let mut ed = english_editor(DAYS, &[]);
+        ed.shared.chosen_words = ChosenWords::open(Some(path.clone()));
+        ed
+    };
+    let (mut ed, mut other) = (open(), open());
+    // 直接接受第一個候選，或只是逐詞確認，都不需要記錄
+    commit(&mut ed, "google", "google");
+    commit(&mut ed, "Claude", "Claude");
+    type_keys(&mut ed, "googlee");
+    move_to(&mut ed, "google");
+    press(&mut ed, SYM_RETURN);
+    press(&mut ed, SYM_ESC);
+    assert!(!path.exists());
+    commit(&mut ed, "by", "by");
+    assert_eq!("by\n", std::fs::read_to_string(&path).unwrap());
+    // 另一個程式下次開始輸入時就會知道
+    assert_eq!("by", first(&mut other, "by"));
+}
+
+#[test]
+fn learning_can_be_disabled() {
+    for history in [true, false] {
+        let mut ed = english_editor(DAYS, &[]);
+        ed.shared.chosen_words.add("gqzrv");
+        ed.set_editor_options(|opt| {
+            opt.auto_learn_user_history = history;
+            opt.disable_auto_learn_phrase = history;
+        });
+        commit(&mut ed, "by", "by");
+        assert_eq!("日子", first(&mut ed, "by"));
+        // 已經記住的仍然有效
+        assert_eq!("gqzrv", first(&mut ed, "gqzrv"));
+    }
 }

@@ -15,6 +15,7 @@ use super::{
 use crate::{
     conversion::{Composition, Symbol, full_width_symbol_input},
     input::{KeyState, KeyboardEvent},
+    user::ChosenWords,
     zhuyin::{Bopomofo, Syllable},
 };
 
@@ -54,6 +55,8 @@ impl std::fmt::Display for Typed {
 /// 把一部分按鍵當成英文之後的組字內容。
 #[derive(Debug, Clone, Default)]
 pub(super) struct Mixed {
+    /// 當成英文的字，一律為半形。
+    words: Vec<String>,
     /// 未確認的內容，一個英文字是一個文字符號。
     pub(super) symbols: Vec<Symbol>,
     /// 按空白鍵的位置，以 `symbols` 的索引表示。
@@ -73,17 +76,15 @@ pub(super) struct EnglishEntries {
     whole_is_known: bool,
 }
 
-struct BuiltIn;
-
-impl Lexicon for BuiltIn {
+impl Lexicon for ChosenWords {
     fn is_word(&self, text: &str) -> bool {
         english::is_word(text)
     }
     fn is_prefix(&self, text: &str) -> bool {
-        english::is_prefix(text)
+        english::is_prefix(text) || ChosenWords::is_prefix(self, text)
     }
-    fn is_chosen(&self, _text: &str) -> bool {
-        false
+    fn is_chosen(&self, text: &str) -> bool {
+        self.contains(text)
     }
 }
 
@@ -269,8 +270,10 @@ impl SharedState {
                     let space = self.in_current_form(" ");
                     out.symbols.push(Symbol::Grapheme(space));
                 }
-                let text = self.in_current_form(&typed.text(word.clone()));
-                out.symbols.push(Symbol::Grapheme(text));
+                let text = typed.text(word.clone());
+                out.symbols
+                    .push(Symbol::Grapheme(self.in_current_form(&text)));
+                out.words.push(text);
                 after_word = true;
                 at = word.end;
                 continue;
@@ -301,6 +304,32 @@ impl SharedState {
             out.breaks.insert(out.symbols.len());
         }
         out
+    }
+    /// 由使用者選取的候選記住或忘記英文字。
+    ///
+    /// 第一個候選已經包含的英文字不需要記錄。
+    pub(super) fn learn_english(&mut self, entry: &Entry) {
+        if self.options.disable_auto_learn_phrase || !self.options.auto_learn_user_history {
+            return;
+        }
+        let words = |entry: &Entry| match &entry.mixed {
+            Some(mixed) => mixed.words.clone(),
+            None => vec![],
+        };
+        let shown = self.instant.entries.first().map(words).unwrap_or_default();
+        for word in words(entry) {
+            if !shown.contains(&word) {
+                self.chosen_words.add(&word);
+            }
+        }
+        let from = self.instant.from();
+        let end = entry.pieces.last().map_or(from, |(span, _)| span.end);
+        let pending = !self.syl.is_empty() && self.is_known_syllable(self.syl.read());
+        if entry.mixed.is_none() && end == self.com.len() + usize::from(pending) {
+            for word in shown {
+                self.chosen_words.remove(&word);
+            }
+        }
     }
     /// 確認含英文的候選。涵蓋全部內容時送出，否則留在組字區。
     pub(super) fn confirm_mixed(
@@ -395,7 +424,7 @@ impl SharedState {
         if !typed.cells.iter().any(|it| matches!(it, Cell::Letter(_))) {
             return found;
         }
-        let words = split(&typed.cells, &typed.breaks, &BuiltIn, &|range| {
+        let words = split(&typed.cells, &typed.breaks, &self.chosen_words, &|range| {
             self.reading(&typed, range)
         });
         let len = typed.cells.len();
@@ -413,7 +442,7 @@ impl SharedState {
         }
         if let Some(text) = whole_word(&typed.cells, &typed.breaks) {
             found.whole_is_known =
-                BuiltIn.is_word(&text) || text.starts_with(|ch: char| ch.is_ascii_uppercase());
+                english::is_word(&text) || text.starts_with(|ch: char| ch.is_ascii_uppercase());
             found.whole = self.english_entry(full, from, &typed, std::slice::from_ref(&(0..len)));
         }
         found

@@ -42,7 +42,7 @@ use crate::{
     },
     lm::{LoadMode, StaticDict, StaticLm},
     path::SearchPath,
-    user::{UserDict, UserHistory, migrate_v3_to_v4, should_migrate_from_v3},
+    user::{ChosenWords, UserDict, UserHistory, migrate_v3_to_v4, should_migrate_from_v3},
     zhuyin::{Bopomofo, Syllable},
 };
 
@@ -273,6 +273,7 @@ pub(crate) struct SharedState {
     instant: InstantState,
     /// 每個注音符號是由哪個鍵輸入的。
     typed_keys: HashMap<Bopomofo, KeyboardEvent>,
+    chosen_words: ChosenWords,
     options: EditorOptions,
     last_key_behavior: EditorKeyBehavior,
 
@@ -419,6 +420,8 @@ impl Editor {
         abbr: AbbrevTable,
         sym_sel: SymbolSelector,
     ) -> Editor {
+        let chosen_words = user_datadir.as_ref().map(|dir| dir.join("english_words.txt"));
+        let chosen_words = ChosenWords::open(chosen_words);
         Editor {
             shared: SharedState {
                 user_datadir,
@@ -429,6 +432,7 @@ impl Editor {
                 remote_blocked: false,
                 instant: InstantState::default(),
                 typed_keys: HashMap::new(),
+                chosen_words,
                 string_table,
                 dict,
                 decoder,

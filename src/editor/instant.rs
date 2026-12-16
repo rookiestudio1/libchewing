@@ -47,13 +47,18 @@ pub struct InstantView {
 /// 只由 `Entering` 呼叫。這個模式沒有自己的狀態，未完成的音節只看注音緩衝區。
 pub(super) fn next(shared: &mut SharedState, ev: KeyboardEvent) -> Option<Transition> {
     let chinese = shared.options.language_mode == LanguageMode::Chinese;
+    let is_empty = shared.com.is_empty() && shared.syl.is_empty();
+    if is_empty {
+        // 其他程式可能記住了新的字
+        shared.chosen_words.reload_if_changed();
+    }
     if chinese {
         shared.remember_key(ev);
     }
     if let Some(behavior) = shared.press_english_letter(ev) {
         return Some(Transition::Spin(behavior));
     }
-    if shared.com.is_empty() && shared.syl.is_empty() {
+    if is_empty {
         return None;
     }
     let behavior = match ev.ksym {
@@ -476,6 +481,7 @@ impl SharedState {
             }
             return EditorKeyBehavior::Bell;
         };
+        self.learn_english(&entry);
         if let Some(mixed) = &entry.mixed {
             return self.confirm_mixed(mixed, entry.pieces.clone(), entry.text.clone());
         }
