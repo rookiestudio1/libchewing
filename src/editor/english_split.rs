@@ -41,16 +41,23 @@ pub(crate) trait Lexicon {
 
 /// 找出應該當成英文的範圍，依序且不重疊。
 ///
-/// `breaks` 為每次按空白鍵之後第一格的位置。`reading` 需要轉換，只在無法決定時呼叫。
+/// `breaks` 為每次按空白鍵之後第一格的位置。`chinese` 為中文整句中每個詞的範圍。
+/// `reading` 需要轉換，只在無法決定時呼叫。
 pub(crate) fn split(
     cells: &[Cell],
     breaks: &BTreeSet<usize>,
     lexicon: &dyn Lexicon,
+    chinese: &[Range<usize>],
     reading: &dyn Fn(Range<usize>) -> Reading,
 ) -> Vec<Range<usize>> {
     let mut found = vec![];
     for token in tokens(cells, breaks) {
         let known = |text: &str| lexicon.is_chosen(text) || lexicon.is_word(text);
+        // 「較高」的按鍵 rulel 含有 rule，但中文剛好是一個詞
+        let inside = |word: &Range<usize>, text: &str| {
+            let covers = |it: &Range<usize>| it.start <= word.start && word.end <= it.end;
+            lexicon.is_chosen(text) || lexicon.is_word(text) && !chinese.iter().any(covers)
+        };
         let whole = letters(cells, token.clone()).filter(|text| text.len() >= MIN_WHOLE);
         if let Some(text) = &whole
             && text.starts_with(|ch: char| ch.is_ascii_lowercase())
@@ -68,11 +75,11 @@ pub(crate) fn split(
                 // 「T恤」的後半是完整的注音
                 || reading(capital.start + 1..capital.end) == Reading::Loose)
         {
-            found.extend(scan(cells, token.start..capital.start, &known));
+            found.extend(scan(cells, token.start..capital.start, &inside));
             found.push(capital);
             continue;
         }
-        let mut words = scan(cells, token.clone(), &known);
+        let mut words = scan(cells, token.clone(), &inside);
         // 還在打更長的字時維持英文
         if let Some(last) = words.last_mut()
             && let Some(text) = letters(cells, last.start..token.end)
@@ -126,7 +133,11 @@ fn capital_run(cells: &[Cell], token: Range<usize>) -> Option<Range<usize>> {
 }
 
 /// 在中文之間找英文字。涵蓋的字母愈多愈好，相同時字數愈少愈好，再相同時愈早開始愈好。
-fn scan(cells: &[Cell], range: Range<usize>, known: &dyn Fn(&str) -> bool) -> Vec<Range<usize>> {
+fn scan(
+    cells: &[Cell],
+    range: Range<usize>,
+    accepts: &dyn Fn(&Range<usize>, &str) -> bool,
+) -> Vec<Range<usize>> {
     // 從後往前計算，第 i 項為從第 i 格開始的最佳結果：（字母數, 字數）與第一個字
     type Best = ((usize, Reverse<usize>), Option<Range<usize>>);
     let nothing: Best = ((0, Reverse(0)), None);
@@ -140,7 +151,7 @@ fn scan(cells: &[Cell], range: Range<usize>, known: &dyn Fn(&str) -> bool) -> Ve
                 break;
             };
             text.push(*ch);
-            if len < MIN_INSIDE || !known(&text) {
+            if len < MIN_INSIDE || !accepts(&(start..start + len), &text) {
                 continue;
             }
             let (covered, Reverse(count)) = best[at + len].0;
@@ -161,7 +172,7 @@ fn scan(cells: &[Cell], range: Range<usize>, known: &dyn Fn(&str) -> bool) -> Ve
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::{collections::BTreeSet, ops::Range};
 
     use super::{
         Cell, Lexicon,
@@ -205,9 +216,13 @@ mod tests {
     }
 
     fn cut(keys: &str, reading: Reading) -> Vec<String> {
+        cut_around(keys, reading, &[])
+    }
+
+    fn cut_around(keys: &str, reading: Reading, chinese: &[Range<usize>]) -> Vec<String> {
         let (cells, breaks) = cells(keys);
         let typed: Vec<_> = keys.chars().filter(|key| *key != ' ').collect();
-        split(&cells, &breaks, &Words, &|_| reading)
+        split(&cells, &breaks, &Words, chinese, &|_| reading)
             .into_iter()
             .map(|range| typed[range].iter().collect())
             .collect()
@@ -240,6 +255,18 @@ mod tests {
         assert!(cut("wu0app", Loose).is_empty());
         assert_eq!(vec!["google", "meet"], cut("googlemeet3", Loose));
         assert_eq!(vec!["zzbot"], cut("wu0zzbot", Loose));
+    }
+
+    #[test]
+    fn chinese_word_around_english_wins() {
+        assert!(cut_around("3rulel", Loose, &[1..6]).is_empty());
+        assert_eq!(vec!["rule"], cut_around("3rulel", Loose, &[1..3, 3..6]));
+        assert_eq!(vec!["zzbot"], cut_around("3zzbot", Loose, &[0..6]));
+        // 中文詞只涵蓋較短的英文字
+        assert_eq!(
+            vec!["meeting"],
+            cut_around("3meeting", Loose, &[1..5, 5..8])
+        );
     }
 
     #[test]

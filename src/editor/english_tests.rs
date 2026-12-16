@@ -514,3 +514,23 @@ fn learning_can_be_disabled() {
         assert_eq!("gqzrv", first(&mut ed, "gqzrv"));
     }
 }
+
+#[test]
+fn english_inside_a_chinese_word_is_ignored() {
+    let words = [
+        SENTENCE,
+        &[("較高", "ㄐㄧㄠˋ ㄍㄠ"), ("較", "ㄐㄧㄠˋ"), ("高", "ㄍㄠ")],
+    ]
+    .concat();
+    let mut ed = english_editor(&words, &[]);
+    // 較高的按鍵是 rulel，裡面有 rule
+    type_keys(&mut ed, "rulel");
+    assert_eq!("較高", items(&ed)[0]);
+    press(&mut ed, SYM_ESC);
+    type_keys(&mut ed, "ji3rulele93");
+    assert_eq!("我較高改", items(&ed)[0]);
+    press(&mut ed, SYM_ESC);
+    // 選過的字與比中文詞更長的英文字仍然優先
+    ed.shared.chosen_words.add("rule");
+    assert!(first(&mut ed, "ji3rulel").starts_with("我rule"));
+}

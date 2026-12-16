@@ -416,7 +416,14 @@ impl SharedState {
         }
     }
     /// `full` 中從 `from` 開始的內容，有哪些含英文的候選。
-    pub(super) fn english_entries(&mut self, full: &Composition, from: usize) -> EnglishEntries {
+    ///
+    /// `chinese` 為只有中文的整句。
+    pub(super) fn english_entries(
+        &mut self,
+        full: &Composition,
+        from: usize,
+        chinese: Option<&Entry>,
+    ) -> EnglishEntries {
         let mut found = EnglishEntries::default();
         let Some(typed) = self.typed(&full.symbols()[from..], from) else {
             return found;
@@ -424,10 +431,21 @@ impl SharedState {
         if !typed.cells.iter().any(|it| matches!(it, Cell::Letter(_))) {
             return found;
         }
-        let words = split(&typed.cells, &typed.breaks, &self.chosen_words, &|range| {
-            self.reading(&typed, range)
-        });
         let len = typed.cells.len();
+        // 每個符號開始的格，用來把中文詞的位置換算成格
+        let starts: Vec<_> = typed.starts.iter().copied().chain([len]).collect();
+        let pieces = chinese.map_or(&[][..], |entry| &entry.pieces);
+        let chinese: Vec<_> = pieces
+            .iter()
+            .map(|(span, _)| starts[span.start - from]..starts[span.end - from])
+            .collect();
+        let words = split(
+            &typed.cells,
+            &typed.breaks,
+            &self.chosen_words,
+            &chinese,
+            &|range| self.reading(&typed, range),
+        );
         if let Some(first) = words.first() {
             found.sentence = self.english_entry(full, from, &typed, &words);
             if first.start == 0 && first.end < len {
