@@ -1,14 +1,13 @@
 //! 即時候選模式中英混打的整合測試。
 
 use super::{
-    CharacterForm, ConversionEngineKind, Editor, EditorKeyBehavior, InstantView, LanguageMode,
+    CharacterForm, Editor, EditorKeyBehavior, InstantView, LanguageMode,
     instant_tests::{
         add_phrase, highlight_text, instant_editor, move_to, preedit, press, type_keys, view,
     },
     zhuyin_layout::Ibm,
 };
 use crate::{
-    conversion::remote::testing::FakeConverter,
     input::{
         KeyboardEvent,
         keymap::{INVERTED_DVORAK_MAP, map_ascii},
@@ -316,20 +315,6 @@ fn add_phrase_with_english_is_refused() {
     assert!(ed.notification().contains("加詞失敗"));
     assert_eq!("google", items(&ed)[0]);
     assert_eq!(0, ed.user_dict().iter().count());
-}
-
-#[test]
-fn english_is_not_sent_to_remote() {
-    let mut ed = english_editor(SENTENCE, &[]);
-    ed.set_editor_options(|opt| opt.conversion_engine = ConversionEngineKind::GoogleEngine);
-    let fake = FakeConverter::default();
-    ed.set_remote_converter(fake.boxed());
-    type_keys(&mut ed, "ji3 meet");
-    assert_eq!("我meet", items(&ed)[0]);
-    fake.take_sent();
-    type_keys(&mut ed, "ing");
-    assert_eq!("我meeting", items(&ed)[0]);
-    assert_eq!(0, fake.take_sent().len());
 }
 
 const SHIRT: &[(&str, &str)] = &[("需", "ㄒㄩ"), ("恤", "ㄒㄩˋ"), ("續", "ㄒㄩˋ")];

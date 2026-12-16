@@ -87,21 +87,6 @@ projects to deploy innovative features. Here are some examples:
 * [NTNU-Master Input Method](http://rportal.lib.ntnu.edu.tw/items/42d5cd11-5fab-4d27-9f26-d01b80588a82): A faster Chinese IM based on windows-chewing
 
 
-### 4. Optional cloud conversion
-
-The `chewing-cloud` crate is an optional component that lets the Google Input
-Tools endpoint choose the words for a sentence. It is not used by libchewing
-itself and is never enabled by default.
-
-**Privacy:** when a frontend enables it, the syllables being typed and up to ten
-preceding characters of the pre-edit buffer are sent to Google. Frontends must
-ask for consent first, must set `EditorOptions::remote_suspended` in password
-fields, and must apply `chewing_cloud::is_log_safe` in their logger.
-
-The endpoint is undocumented and can stop working at any time. The local engine
-is used whenever no result is available.
-
-
 ## Build and Installation
 
 ### Prerequisites

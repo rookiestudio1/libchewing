@@ -233,10 +233,7 @@ impl SharedState {
     pub(crate) fn instant_active(&self) -> bool {
         self.options.instant_candidates
             && self.syl.supports_toneless()
-            && matches!(
-                self.options.conversion_engine,
-                ConversionEngineKind::FuzzyChewingEngine | ConversionEngineKind::GoogleEngine
-            )
+            && self.options.conversion_engine == ConversionEngineKind::FuzzyChewingEngine
     }
     /// 這個鍵在目前的鍵盤上是不是注音符號或聲調。
     fn is_zhuyin_key(&self, ev: KeyboardEvent) -> bool {
@@ -245,7 +242,7 @@ impl SharedState {
         !ev.has_modifiers() && syl.key_press(ev) != KeyBehavior::KeyError
     }
     fn press_zhuyin(&mut self, ev: KeyboardEvent) -> EditorKeyBehavior {
-        match self.google_key_press(ev) {
+        match self.toneless_key_press(ev) {
             KeyBehavior::Absorb => EditorKeyBehavior::Absorb,
             KeyBehavior::Fuzzy(syl) => {
                 self.com.insert(Symbol::from(syl));
@@ -642,11 +639,6 @@ impl SharedState {
             page,
             total_pages,
         }
-    }
-    /// 遠端結果改變後，即使輸入相同也要重新計算。
-    pub(crate) fn recompute_instant(&mut self) {
-        self.instant.computed_for = None;
-        self.refresh_instant();
     }
     /// 內容有變時重新計算候選，並把反白移回第一個。
     pub(crate) fn refresh_instant(&mut self) {

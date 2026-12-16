@@ -2,14 +2,13 @@
 
 use super::{
     ConversionEngineKind, Editor, EditorBuilder, EditorKeyBehavior, InstantView, LanguageMode,
-    SymbolSelector, UserPhraseAddDirection, english_tests::english_editor, google_tests::Lcg,
-    instant::Confirmed, zhuyin_layout::Hsu,
+    SymbolSelector, UserPhraseAddDirection, english_tests::english_editor,
+    instant::Confirmed,
+    testing::{Lcg, syllables, words},
+    zhuyin_layout::Hsu,
 };
 use crate::{
-    conversion::{
-        Selection, SelectionKind, Symbol,
-        remote::testing::{FakeConverter, request, syllables, words},
-    },
+    conversion::{Selection, SelectionKind, Symbol},
     dictionary::LookupStrategy,
     input::{
         KeyboardEvent,
@@ -668,41 +667,6 @@ fn history_is_untouched() {
         ed.commit().unwrap();
     }
     assert_eq!(before, history(&ed));
-}
-
-#[test]
-fn reply_waits_while_highlight_moved() {
-    let entries = &[
-        ("買", "ㄇㄞˇ"),
-        ("賣", "ㄇㄞˋ"),
-        ("菜", "ㄘㄞˋ"),
-        ("彩", "ㄘㄞˇ"),
-    ];
-    let mut ed = instant_editor(entries, &[]);
-    ed.set_editor_options(|opt| opt.conversion_engine = ConversionEngineKind::GoogleEngine);
-    let fake = FakeConverter::default();
-    ed.set_remote_converter(fake.boxed());
-    type_keys(&mut ed, "a9h9 ");
-    let shown = highlight_text(&ed);
-    let remote = if shown.starts_with('買') {
-        "賣彩"
-    } else {
-        "買菜"
-    };
-    press(&mut ed, SYM_RIGHT);
-    let moved = view(&ed);
-    fake.reply(request("mai cai", ""), Some(remote));
-    assert!(!ed.remote_pending());
-    assert!(!ed.apply_remote());
-    assert_eq!(moved, view(&ed));
-    press(&mut ed, SYM_LEFT);
-    assert!(ed.remote_pending());
-    assert_eq!(shown, highlight_text(&ed));
-    press(&mut ed, SYM_RIGHT);
-    type_keys(&mut ed, "a");
-    assert!(ed.remote_pending());
-    assert!(ed.apply_remote());
-    assert!(highlight_text(&ed).starts_with(remote));
 }
 
 #[test]

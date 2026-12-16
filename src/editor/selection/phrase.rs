@@ -30,7 +30,12 @@ impl PhraseSelector {
             end: com.len(),
             forward_select,
             orig: 0,
-            lookup_strategy: conversion_engine.lookup_strategy(),
+            lookup_strategy: match conversion_engine {
+                ConversionEngineKind::ChewingEngine | ConversionEngineKind::SimpleEngine => {
+                    LookupStrategy::Standard
+                }
+                ConversionEngineKind::FuzzyChewingEngine => LookupStrategy::FuzzyPartialPrefix,
+            },
             com,
         }
     }

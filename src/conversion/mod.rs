@@ -20,7 +20,6 @@ use crate::{
 
 mod chewing;
 mod decoder;
-pub mod remote;
 mod rule;
 mod simple;
 mod symbol;

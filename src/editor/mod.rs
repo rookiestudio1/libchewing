@@ -11,7 +11,6 @@ use std::{
     ops::Deref,
     ops::Range,
     path::PathBuf,
-    rc::Rc,
 };
 
 use bstr::ByteSlice;
@@ -30,7 +29,6 @@ use crate::{
     conversion::{
         ChewingEngine, ConversionEngine, ConvertCtx, Decoder, Interval, LatticeBuilder, Outcome,
         RuleFilter, Selection, SelectionKind, SimpleEngine, Symbol, full_width_symbol_input,
-        remote::{self, GoogleEngine, RemoteConverter, RemoteRequest, RemoteStore},
         special_symbol_input,
     },
     dictionary::{CompositeDict, LookupStrategy, StringTable, WordId},
@@ -53,14 +51,14 @@ mod english;
 mod english_split;
 #[cfg(test)]
 mod english_tests;
-#[cfg(test)]
-mod google_tests;
 mod instant;
 mod instant_english;
 #[cfg(test)]
 mod instant_tests;
 pub mod keybind;
 mod selection;
+#[cfg(test)]
+mod testing;
 pub mod zhuyin_layout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,22 +84,6 @@ pub enum ConversionEngineKind {
     SimpleEngine,
     ChewingEngine,
     FuzzyChewingEngine,
-    /// 由遠端服務決定整句用字，沒有遠端結果時等同 `FuzzyChewingEngine`。
-    GoogleEngine,
-}
-
-impl ConversionEngineKind {
-    /// 這個引擎查詢詞庫時使用的策略。
-    pub fn lookup_strategy(self) -> LookupStrategy {
-        match self {
-            ConversionEngineKind::SimpleEngine | ConversionEngineKind::ChewingEngine => {
-                LookupStrategy::Standard
-            }
-            ConversionEngineKind::FuzzyChewingEngine | ConversionEngineKind::GoogleEngine => {
-                LookupStrategy::FuzzyPartialPrefix
-            }
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -126,16 +108,9 @@ pub struct EditorOptions {
     pub auto_snapshot_selections: bool,
     pub auto_wrap_cursor: bool,
     pub keep_invalid_zhuyin: bool,
-    /// 使用 Google 引擎時，自訂詞是否優先於遠端結果。
-    pub remote_prefer_user_phrases: bool,
-    /// 暫停使用遠端，並忘記已經收到的結果。用於密碼等私密欄位。
-    ///
-    /// 解除時若組字區還有內容，會等到清空之後才恢復，避免送出私密內容。
-    pub remote_suspended: bool,
     /// 即時候選模式：組字區顯示注音，並隨時列出候選供逐詞確認。
     ///
-    /// 只在可以省略聲調的鍵盤，搭配 [`ConversionEngineKind::FuzzyChewingEngine`] 或
-    /// [`ConversionEngineKind::GoogleEngine`] 時有作用。
+    /// 只在可以省略聲調的鍵盤，搭配 [`ConversionEngineKind::FuzzyChewingEngine`] 時有作用。
     pub instant_candidates: bool,
     /// 候選視窗每列的候選數，用於即時候選模式的上下移動。
     pub candidates_per_row: usize,
@@ -164,8 +139,6 @@ impl Default for EditorOptions {
             auto_snapshot_selections: false,
             auto_wrap_cursor: false,
             keep_invalid_zhuyin: false,
-            remote_prefer_user_phrases: true,
-            remote_suspended: false,
             instant_candidates: false,
             candidates_per_row: 3,
         }
@@ -241,16 +214,6 @@ pub struct Editor {
     state: Box<dyn State>,
 }
 
-/// 操作之前，用到遠端結果的畫面內容。
-struct RemoteShown {
-    symbols: Vec<Symbol>,
-    selections: Vec<Selection>,
-    /// 每個符號顯示的字。
-    chars: Vec<String>,
-    /// 每個字是否來自遠端結果。
-    covered: Vec<bool>,
-}
-
 #[derive(Debug)]
 pub(crate) struct SharedState {
     // static_words_path: PathBuf,
@@ -261,9 +224,6 @@ pub(crate) struct SharedState {
     com: CompositionEditor,
     syl: Box<dyn SyllableEditor>,
     conv: Box<dyn ConversionEngine>,
-    remote: Rc<RemoteStore>,
-    /// 組字區中有暫停期間輸入的內容，清空之前不可使用遠端。
-    remote_blocked: bool,
     string_table: StringTable,
     dict: CompositeDict,
     decoder: Decoder,
@@ -428,8 +388,6 @@ impl Editor {
                 com: CompositionEditor::default(),
                 syl: Box::new(Standard::new()),
                 conv,
-                remote: Rc::new(RemoteStore::new()),
-                remote_blocked: false,
                 instant: InstantState::default(),
                 typed_keys: HashMap::new(),
                 chosen_words,
@@ -497,55 +455,6 @@ impl Editor {
         self.shared.conv = engine;
         info!("Set conversion engine: {:?}", self.shared.conv);
     }
-    /// 設定 Google 引擎使用的傳輸層，`None` 代表只使用本機結果。
-    ///
-    /// 切換轉換引擎不會影響這個設定。
-    pub fn set_remote_converter(&mut self, converter: Option<Box<dyn RemoteConverter>>) {
-        self.shared.remote.set_converter(converter);
-    }
-    /// 是否有可以套用的遠端結果。不會改變顯示的內容。
-    ///
-    /// 選字中或以 Tab 切換結果時一律為假，避免使用者操作到一半內容改變。
-    pub fn remote_pending(&self) -> bool {
-        self.accepts_remote() && !self.is_empty() && self.shared.remote.pump()
-    }
-    /// 套用遠端結果，回傳顯示的內容是否改變。
-    ///
-    /// 只能在前端確定可以更新畫面時呼叫，否則送出的內容會與畫面不同。
-    pub fn apply_remote(&mut self) -> bool {
-        if !self.remote_pending() {
-            return false;
-        }
-        let before = (self.display(), self.instant_view());
-        self.shared.remote.absorb();
-        // 左邊的用字改變後，右邊各段的前文也不同了
-        self.shared.request_remote();
-        if self.shared.instant_active() {
-            self.shared.recompute_instant();
-        }
-        before != (self.display(), self.instant_view())
-    }
-    fn accepts_remote(&self) -> bool {
-        let state = self.state.as_ref() as &dyn Any;
-        self.shared.is_google()
-            && self.shared.nth_conversion == 0
-            // 使用者移動反白後，候選不可自行改變
-            && (!self.shared.instant_active() || self.shared.instant.highlight == 0)
-            // 英文不是注音，不可送到遠端
-            && !(self.shared.instant_active() && self.shared.instant.shows_english())
-            && !state.is::<Selecting>()
-            && !state.is::<QuickSelect>()
-    }
-    /// 使用者的操作處理完後，送出還沒有結果的部分。
-    fn update_remote(&mut self) {
-        if self.shared.is_google() && self.is_empty() {
-            // 沒有組字內容，套用不會影響畫面
-            self.shared.remote.absorb();
-            self.shared.finish_sentence();
-        } else if self.accepts_remote() {
-            self.shared.request_remote();
-        }
-    }
     pub fn clear(&mut self) {
         self.state = Box::new(Entering);
         self.shared.clear();
@@ -559,7 +468,6 @@ impl Editor {
         if self.shared.instant_active() {
             self.shared.refresh_instant();
         }
-        self.shared.finish_sentence();
     }
     pub fn clear_syllable_editor(&mut self) {
         self.shared.syl.clear();
@@ -610,20 +518,9 @@ impl Editor {
                     decoder: self.shared.decoder.clone(),
                     rule_filter,
                 }),
-                ConversionEngineKind::GoogleEngine => Box::new(GoogleEngine::new(
-                    ChewingEngine {
-                        word_lattice_builder: LatticeBuilder {
-                            strategy: LookupStrategy::FuzzyPartialPrefix,
-                        },
-                        decoder: self.shared.decoder.clone(),
-                        rule_filter,
-                    },
-                    self.shared.remote.clone(),
-                )),
             }
         }
         self.after_mode_change(was_instant);
-        self.shared.sync_remote_flags();
     }
     /// 進入或離開即時候選模式時，兩邊的組字內容無法互通，一律清空。
     fn after_mode_change(&mut self, was_instant: bool) {
@@ -730,7 +627,6 @@ impl Editor {
                 Some(selecting) => selecting,
                 None => bail!("Editor is not in selecting state"),
             };
-            let shown = self.shared.remote_shown();
             match selecting.select(&mut self.shared, n) {
                 Transition::ToState(to_state) => {
                     self.shared.last_key_behavior = EditorKeyBehavior::Absorb;
@@ -742,15 +638,11 @@ impl Editor {
                 }
                 Transition::Spin(behavior) => self.shared.last_key_behavior = behavior,
             }
-            if let Some(shown) = &shown {
-                self.shared.keep_after_edit(shown);
-            }
             if self.shared.instant_active() {
                 self.shared.settle_instant();
             } else if self.shared.last_key_behavior == EditorKeyBehavior::Absorb {
                 self.shared.try_auto_commit();
             }
-            self.update_remote();
             if self.shared.last_key_behavior == EditorKeyBehavior::Bell {
                 bail!("Editor is not in selecting state");
             } else {
@@ -797,21 +689,6 @@ impl Editor {
     }
     pub fn hypotheses(&self) -> Vec<Outcome> {
         self.shared.hypotheses()
-    }
-    /// 以 `fetch` 同步取得遠端結果並回傳合併後的轉換，不改變編輯器的狀態。
-    ///
-    /// 只供評測工具使用。
-    #[doc(hidden)]
-    pub fn evaluate_remote(
-        &self,
-        fetch: &dyn Fn(&RemoteRequest) -> Option<String>,
-    ) -> Vec<Outcome> {
-        let ctx = ConvertCtx {
-            dict: &self.shared.dict,
-            string_table: &self.shared.string_table,
-        };
-        let lookup = |req: &RemoteRequest| req.is_answerable().then(|| fetch(req)).flatten();
-        remote::merge(self.hypotheses(), ctx, &self.shared.com, true, &lookup)
     }
     /// 即時候選模式的畫面內容，模式沒有作用時回傳 `None`。
     ///
@@ -1053,125 +930,6 @@ impl Editor {
 }
 
 impl SharedState {
-    fn is_google(&self) -> bool {
-        self.options.conversion_engine == ConversionEngineKind::GoogleEngine
-    }
-    /// 將選項套用到遠端狀態。
-    ///
-    /// 解除暫停時，組字區可能還有暫停期間輸入的私密內容，清空之後才真正解除。
-    fn sync_remote_flags(&mut self) {
-        if self.options.remote_suspended {
-            self.remote_blocked = true;
-        } else if self.com.is_empty() && self.syl.is_empty() {
-            self.remote_blocked = false;
-        }
-        self.remote
-            .set_flags(self.remote_blocked, self.options.remote_prefer_user_phrases);
-    }
-    /// 組字區已經清空。
-    fn finish_sentence(&mut self) {
-        self.remote.finish_sentence();
-        self.sync_remote_flags();
-    }
-    fn request_remote(&self) {
-        let outcomes = self.hypotheses();
-        if let Some(best) = outcomes.first() {
-            self.remote.request_missing(&self.com, best);
-        }
-    }
-    /// 目前的符號與對應顯示的字。
-    fn shown_chars(&self) -> Option<(Vec<Symbol>, Vec<String>)> {
-        let outcomes = self.hypotheses();
-        let shown = outcomes.get(self.nth_conversion % outcomes.len().max(1))?;
-        let chars = remote::chars_of(shown, &self.com)?;
-        Some((self.com.symbols().to_vec(), chars))
-    }
-    /// 操作之前的畫面，只在顯示的內容用到遠端結果時才有值。
-    ///
-    /// 沒有遠端結果時不可固定任何字，本機引擎要能依後面的輸入重新選字。
-    fn remote_shown(&self) -> Option<RemoteShown> {
-        if !self.is_google() || self.com.is_empty() {
-            return None;
-        }
-        let (symbols, chars) = self.shown_chars()?;
-        let covered = self.remote.coverage(&self.com, &chars);
-        covered.contains(&true).then(|| RemoteShown {
-            symbols,
-            selections: self.com.selections().to_vec(),
-            chars,
-            covered,
-        })
-    }
-    /// 編輯或選字之後，讓沒有變動的部分維持原本顯示的字。
-    fn keep_after_edit(&mut self, before: &RemoteShown) {
-        if self.com.symbols() != before.symbols {
-            self.hold_after_edit(&before.symbols, &before.chars);
-        } else if self.com.selections() != before.selections {
-            self.keep_after_select(before);
-        }
-    }
-    /// 選字會切開音節區並改變前文，左右兩邊沿用已經顯示的字。
-    fn keep_after_select(&mut self, before: &RemoteShown) {
-        let mut chars = before.chars.clone();
-        for sel in self.com.selections() {
-            let text = self.string_table.get_text(sel.wid).unwrap_or_default();
-            let text: Vec<_> = text.as_bytes().graphemes().map(String::from).collect();
-            if text.len() == sel.len() {
-                chars[sel.start..sel.end].clone_from_slice(&text);
-            }
-        }
-        self.remote.keep_shown(&self.com, &chars, &before.covered);
-    }
-    /// 在中間插入或刪除後沿用前後的字，並等待新的結果。
-    ///
-    /// 在結尾繼續輸入時，快取會沿用最長的前綴，不需要處理。
-    fn hold_after_edit(&mut self, symbols: &[Symbol], chars: &[String]) {
-        let new = self.com.symbols();
-        let same = |pair: &(&Symbol, &Symbol)| pair.0 == pair.1;
-        let head = symbols.iter().zip(new).take_while(same).count();
-        if new.is_empty() || head == symbols.len() {
-            return;
-        }
-        let tail = symbols[head..]
-            .iter()
-            .rev()
-            .zip(new[head.min(new.len())..].iter().rev())
-            .take_while(same)
-            .count();
-        let Some((_, mut kept)) = self.shown_chars() else {
-            return;
-        };
-        let end = kept.len();
-        kept[..head].clone_from_slice(&chars[..head]);
-        kept[end - tail..].clone_from_slice(&chars[chars.len() - tail..]);
-        self.remote.hold_shown(&self.com, &kept);
-    }
-    /// 將目前顯示的字全部固定，之後的轉換不會再改變。
-    ///
-    /// 逐字固定，刪除詞的一部分時其餘的字才不會跟著改變。
-    fn freeze_displayed(&mut self) {
-        let intervals = self.conversion();
-        self.nth_conversion = 0;
-        for interval in intervals {
-            let range = interval.src.to_range();
-            if interval.is_abbrev_expansion()
-                || !self.com.symbols()[range.clone()]
-                    .iter()
-                    .all(Symbol::is_syllable)
-            {
-                continue;
-            }
-            for (i, ch) in range.zip(interval.text.as_bytes().graphemes()) {
-                let wid = self.string_table.intern(ch);
-                self.com.select(Selection {
-                    start: i,
-                    end: i + 1,
-                    wid,
-                    kind: SelectionKind::Manual,
-                });
-            }
-        }
-    }
     fn clear(&mut self) {
         self.last_key_behavior = EditorKeyBehavior::Absorb;
         self.com.clear();
@@ -1180,7 +938,6 @@ impl SharedState {
         self.commit_buffer.clear();
         self.notice_buffer.clear();
         self.nth_conversion = 0;
-        self.finish_sentence();
     }
     fn conversion(&self) -> Vec<Interval> {
         let ctx = ConvertCtx {
@@ -1210,11 +967,6 @@ impl SharedState {
         self.conversion().into_iter()
     }
     fn snapshot_corrections(&mut self) {
-        if self.is_google() {
-            // 沒有固定的詞會重新轉換，而遠端結果不一定與顯示的相同
-            self.freeze_displayed();
-            return;
-        }
         let outcome = self.hypotheses();
         if outcome.is_empty() {
             return;
@@ -1252,7 +1004,7 @@ impl SharedState {
         debug!("snapshot corrections: {:?}", &self.com);
     }
     fn snapshot(&mut self, flex: usize) {
-        if !self.options.auto_snapshot_selections || self.is_google() {
+        if !self.options.auto_snapshot_selections {
             return;
         }
         let mut should_skip = flex;
@@ -1294,50 +1046,6 @@ impl SharedState {
             }
         })
     }
-    /// 為省略聲調的音節補上該字的讀音，讓自訂詞在打聲調時也能使用。
-    ///
-    /// 沒有聲調可能是省略，也可能是一聲。只有剛好一種讀音符合時才補上，
-    /// 多音字維持使用者輸入的樣子。
-    fn resolve_tones(&self, syllables: &[Syllable], phrase: &str) -> Vec<Syllable> {
-        let resolve = |syl: Syllable, ch: &str| -> Option<Syllable> {
-            if syl.has_tone() {
-                return None;
-            }
-            let wid = self.string_table.get_wid(ch)?;
-            let tones = [
-                None,
-                Some(Bopomofo::TONE2),
-                Some(Bopomofo::TONE3),
-                Some(Bopomofo::TONE4),
-                Some(Bopomofo::TONE5),
-            ];
-            let mut readings = tones.into_iter().filter_map(|tone| {
-                let mut reading = syl;
-                if let Some(tone) = tone {
-                    reading.update(tone);
-                }
-                self.dict
-                    .lookup(&[reading], LookupStrategy::Standard)
-                    .iter()
-                    .any(|entry| entry.wid == wid)
-                    .then_some(reading)
-            });
-            match (readings.next(), readings.next()) {
-                (Some(reading), None) => Some(reading),
-                _ => None,
-            }
-        };
-        let mut chars = phrase.as_bytes().graphemes();
-        syllables
-            .iter()
-            .map(|syl| {
-                chars
-                    .next()
-                    .and_then(|ch| resolve(*syl, ch))
-                    .unwrap_or(*syl)
-            })
-            .collect()
-    }
     // FIXME enhance user visible reporting
     fn learn_phrase_in_range_quiet(&mut self, start: usize, end: usize) -> Result<String, String> {
         if end > self.com.len() {
@@ -1362,11 +1070,6 @@ impl SharedState {
             .skip(start)
             .take(end - start)
             .collect::<String>();
-        let syllables = if self.is_google() {
-            self.resolve_tones(&syllables, &phrase)
-        } else {
-            syllables
-        };
         if self
             .dict
             .user_dict
@@ -1412,7 +1115,6 @@ impl SharedState {
             }
 
             self.dict.user_dict.insert(syllables, wid);
-            self.remote.invalidate();
 
             let new_gen = self.dict.user_history.new_gen();
             self.dict
@@ -1433,7 +1135,6 @@ impl SharedState {
             self.dict.user_dict.ban(syllables, wid);
         }
         self.dict.user_history.remove(syllables, wid);
-        self.remote.invalidate();
         self.dirty_level += 1;
         Ok(())
     }
@@ -1445,8 +1146,8 @@ impl SharedState {
                 .lookup(&[syl], LookupStrategy::FuzzyPartialPrefix)
                 .is_empty()
     }
-    /// Google 引擎的注音按鍵處理，可省略聲調。
-    fn google_key_press(&mut self, ev: KeyboardEvent) -> KeyBehavior {
+    /// 可省略聲調的注音按鍵處理。
+    fn toneless_key_press(&mut self, ev: KeyboardEvent) -> KeyBehavior {
         let mut syl = self.syl.clone();
         let behavior = press_toneless(&mut *syl, ev, &|syl| self.is_known_syllable(syl));
         self.syl = syl;
@@ -1493,18 +1194,12 @@ impl SharedState {
     }
     fn commit(&mut self) {
         self.commit_buffer.clear();
-        if self.nth_conversion != 0 && !self.is_google() {
+        if self.nth_conversion != 0 {
             self.snapshot_corrections();
         }
-        // Google 引擎直接送出目前顯示的那一筆，不重新轉換
         let intervals = self.conversion();
-        self.nth_conversion = 0;
         debug!("commit {}", self.com);
-        // 省略的聲調與一聲無法區分，Google 引擎的用字不可寫入學習紀錄
-        if !self.is_google()
-            && !self.options.disable_auto_learn_phrase
-            && self.options.auto_learn_user_history
-        {
+        if !self.options.disable_auto_learn_phrase && self.options.auto_learn_user_history {
             self.auto_learn(&intervals);
         }
         let output = intervals
@@ -1520,7 +1215,6 @@ impl SharedState {
         if len <= self.options.auto_commit_threshold {
             return;
         }
-        let shown = self.remote_shown();
         let intervals: Vec<_> = self.intervals().collect();
 
         let mut remove = 0;
@@ -1533,11 +1227,6 @@ impl SharedState {
             }
         }
         self.com.remove_front(remove);
-        if let Some(shown) = shown {
-            // 左邊的字已經送出，剩下的字維持原樣
-            self.remote
-                .keep_shown(&self.com, &shown.chars[remove..], &shown.covered[remove..]);
-        }
         debug!(
             "buffer has {} symbols left after auto commit",
             self.com.len()
@@ -1657,12 +1346,7 @@ impl Editor {
             self.shared.commit_buffer.clear();
         }
 
-        if self.shared.is_google() && self.shared.nth_conversion != 0 && key_event.ksym != SYM_TAB {
-            // 必須在處理按鍵之前固定，否則刪除等操作會先改變其他字
-            self.shared.freeze_displayed();
-        }
         let orig_nth_conv = self.shared.nth_conversion;
-        let shown = self.shared.remote_shown();
         loop {
             match self.state.next(&mut self.shared, key_event) {
                 Transition::ToState(to_state) => {
@@ -1679,14 +1363,10 @@ impl Editor {
                 }
             }
         }
-        if let Some(shown) = &shown {
-            self.shared.keep_after_edit(shown);
-        }
         if self.shared.instant_active() {
             // 組字區保留原本的音節，縮寫展開、自動送出與固定選字都由即時候選處理
             self.shared.settle_instant();
             self.flush_if_dirty();
-            self.update_remote();
             return self.shared.last_key_behavior;
         }
         // Short term fix for abbrev expansion.
@@ -1744,7 +1424,6 @@ impl Editor {
         debug!("last_key_behavior = {:?}", self.shared.last_key_behavior);
         debug!("comp: {:?}", &self.shared.com);
         self.flush_if_dirty();
-        self.update_remote();
         self.shared.last_key_behavior
     }
     /// 詞庫有變動時存檔。
@@ -2229,23 +1908,6 @@ impl State for EnteringSyllable {
                 }
                 self.start_entering()
             }
-            SYM_RETURN
-                if shared.options.conversion_engine == ConversionEngineKind::GoogleEngine =>
-            {
-                if shared.syl.is_empty() {
-                    // 前端已經直接清除注音，例如切換中英文
-                    return Transition::RetryWith(Box::new(Entering));
-                }
-                // 省略聲調時句尾的音節通常還沒完成，先轉成字讓使用者看過，
-                // 下一次 Enter 才送出
-                match shared.finish_syllable() {
-                    Some(syl) => {
-                        shared.com.insert(Symbol::from(syl));
-                        self.start_entering()
-                    }
-                    None => self.spin_bell(),
-                }
-            }
             SYM_RETURN => {
                 for ch in shared.syl.read().to_string().chars() {
                     shared.insert_grapheme(ch);
@@ -2254,13 +1916,15 @@ impl State for EnteringSyllable {
                 self.start_entering()
             }
             _ => {
-                let lookup_strategy = shared.options.conversion_engine.lookup_strategy();
-                let key_behavior = match shared.options.conversion_engine {
-                    ConversionEngineKind::GoogleEngine => shared.google_key_press(ev),
-                    ConversionEngineKind::FuzzyChewingEngine => shared.syl.fuzzy_key_press(ev),
+                let lookup_strategy = match shared.options.conversion_engine {
                     ConversionEngineKind::ChewingEngine | ConversionEngineKind::SimpleEngine => {
-                        shared.syl.key_press(ev)
+                        LookupStrategy::Standard
                     }
+                    ConversionEngineKind::FuzzyChewingEngine => LookupStrategy::FuzzyPartialPrefix,
+                };
+                let key_behavior = match lookup_strategy {
+                    LookupStrategy::FuzzyPartialPrefix => shared.syl.fuzzy_key_press(ev),
+                    LookupStrategy::Standard => shared.syl.key_press(ev),
                 };
                 match key_behavior {
                     KeyBehavior::Absorb => self.spin_absorb(),
