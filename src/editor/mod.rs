@@ -17,7 +17,9 @@ use bstr::ByteSlice;
 use log::{debug, error, info, warn};
 use scoped_error::{ErrorExt, bail, expect_error, impl_context_error};
 
-pub use self::{abbrev::AbbrevTable, selection::symbol::SymbolSelector};
+pub use self::{
+    abbrev::AbbrevTable, instant::InstantView, selection::symbol::SymbolSelector,
+};
 use self::{
     composition_editor::CompositionEditor,
     instant::InstantState,
@@ -729,6 +731,14 @@ impl Editor {
         let lookup = |req: &RemoteRequest| req.is_answerable().then(|| fetch(req)).flatten();
         remote::merge(self.hypotheses(), ctx, &self.shared.com, true, &lookup)
     }
+    /// 即時候選模式的畫面內容，模式沒有作用時回傳 `None`。
+    ///
+    /// 選取符號期間 `items` 為空，`preedit` 照常提供。
+    pub fn instant_view(&self) -> Option<InstantView> {
+        self.shared
+            .instant_active()
+            .then(|| self.shared.instant_view(self.is_selecting()))
+    }
     /// TODO: doc, rename this to `render`?
     pub fn display(&self) -> String {
         self.shared.display()
@@ -1061,6 +1071,7 @@ impl SharedState {
         self.last_key_behavior = EditorKeyBehavior::Absorb;
         self.com.clear();
         self.syl.clear();
+        self.instant = InstantState::default();
         self.commit_buffer.clear();
         self.notice_buffer.clear();
         self.nth_conversion = 0;
@@ -1588,6 +1599,12 @@ impl Editor {
         if let Some(shown) = &shown {
             self.shared.keep_after_edit(shown);
         }
+        if self.shared.instant_active() {
+            // 組字區保留原本的音節，縮寫展開、自動送出與固定選字都由即時候選處理
+            self.shared.refresh_instant();
+            self.update_remote();
+            return self.shared.last_key_behavior;
+        }
         // Short term fix for abbrev expansion.
         // To support this properly we need to allow different
         // input buffer length and output buffer length.
@@ -1781,6 +1798,11 @@ impl Entering {
 
 impl State for Entering {
     fn next(&mut self, shared: &mut SharedState, ev: KeyboardEvent) -> Transition {
+        if shared.instant_active()
+            && let Some(transition) = instant::next(shared, ev)
+        {
+            return transition;
+        }
         let maybe_keybind = shared
             .keybindings
             .iter()
@@ -2094,6 +2116,9 @@ impl EnteringSyllable {
 
 impl State for EnteringSyllable {
     fn next(&mut self, shared: &mut SharedState, ev: KeyboardEvent) -> Transition {
+        if shared.instant_active() {
+            return Transition::RetryWith(Box::new(Entering));
+        }
         match ev.ksym {
             SYM_BACKSPACE => {
                 shared.syl.remove_last();
