@@ -51,6 +51,7 @@ mod abbrev;
 pub mod action;
 mod composition_editor;
 mod english;
+mod english_split;
 pub mod keybind;
 mod selection;
 pub mod zhuyin_layout;
