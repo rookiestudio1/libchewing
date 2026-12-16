@@ -20,6 +20,7 @@ use scoped_error::{ErrorExt, bail, expect_error, impl_context_error};
 pub use self::{abbrev::AbbrevTable, selection::symbol::SymbolSelector};
 use self::{
     composition_editor::CompositionEditor,
+    instant::InstantState,
     keybind::Prefix,
     selection::{phrase::PhraseSelector, symbol::SpecialSymbolSelector},
     zhuyin_layout::{KeyBehavior, Standard, SyllableEditor},
@@ -52,6 +53,9 @@ mod selection;
 pub mod zhuyin_layout;
 #[cfg(test)]
 mod google_tests;
+mod instant;
+#[cfg(test)]
+mod instant_tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LanguageMode {
@@ -122,6 +126,13 @@ pub struct EditorOptions {
     ///
     /// 解除時若組字區還有內容，會等到清空之後才恢復，避免送出私密內容。
     pub remote_suspended: bool,
+    /// 即時候選模式：組字區顯示注音，並隨時列出候選供逐詞確認。
+    ///
+    /// 只在可以省略聲調的鍵盤，搭配 [`ConversionEngineKind::FuzzyChewingEngine`] 或
+    /// [`ConversionEngineKind::GoogleEngine`] 時有作用。
+    pub instant_candidates: bool,
+    /// 候選視窗每列的候選數，用於即時候選模式的上下移動。
+    pub candidates_per_row: usize,
 }
 
 impl Default for EditorOptions {
@@ -149,6 +160,8 @@ impl Default for EditorOptions {
             keep_invalid_zhuyin: false,
             remote_prefer_user_phrases: true,
             remote_suspended: false,
+            instant_candidates: false,
+            candidates_per_row: 3,
         }
     }
 }
@@ -224,6 +237,7 @@ pub(crate) struct SharedState {
     abbr: AbbrevTable,
     keybindings: Vec<Keybinding>,
     sym_sel: SymbolSelector,
+    instant: InstantState,
     options: EditorOptions,
     last_key_behavior: EditorKeyBehavior,
 
@@ -378,6 +392,7 @@ impl Editor {
                 conv,
                 remote: Rc::new(RemoteStore::new()),
                 remote_blocked: false,
+                instant: InstantState::default(),
                 string_table,
                 dict,
                 decoder,

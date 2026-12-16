@@ -98,6 +98,9 @@ impl CompositionEditor {
     pub(crate) fn symbol(&self) -> Option<Symbol> {
         self.inner.symbol(self.cursor)
     }
+    pub(crate) fn symbol_at(&self, index: usize) -> Option<Symbol> {
+        self.inner.symbol(index)
+    }
     pub(crate) fn symbols(&self) -> &[Symbol] {
         self.inner.symbols()
     }
