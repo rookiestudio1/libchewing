@@ -2,6 +2,8 @@
 
 use std::{collections::HashSet, ops::Range};
 
+use bstr::ByteSlice;
+
 use super::{
     ConversionEngineKind, EditorKeyBehavior, LanguageMode, SharedState, Transition,
     zhuyin_layout::KeyBehavior,
@@ -11,8 +13,11 @@ use crate::{
     dictionary::{CompositeEntry, LookupStrategy},
     input::{KeyState, KeyboardEvent, keysym::*},
     user::corrections::CorrectionMarks,
-    zhuyin::{Syllable, SyllableVec},
+    zhuyin::{Bopomofo, Syllable, SyllableVec},
 };
+
+/// 未確認的音節上限。超過時自動確認最前面的詞，避免轉換越來越慢。
+const MAX_UNCONFIRMED: usize = 30;
 
 /// 即時候選模式的畫面內容。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,7 +59,15 @@ pub(super) fn next(shared: &mut SharedState, ev: KeyboardEvent) -> Option<Transi
             shared.clear_instant();
             EditorKeyBehavior::Absorb
         }
+        SYM_BACKSPACE => shared.instant_backspace(),
         SYM_TAB | SYM_END | SYM_DELETE => EditorKeyBehavior::Absorb,
+        _ if ev.ksym.is_digit() && ev.is_state_on(KeyState::Control) => match ev.ksym.to_digit() {
+            Some(len @ 2..) => shared.learn_last(len as usize),
+            _ => {
+                shared.settle_syllable();
+                return None;
+            }
+        },
         SYM_SPACE
             if chinese
                 && !(ev.is_state_on(KeyState::Shift)
@@ -63,7 +76,12 @@ pub(super) fn next(shared: &mut SharedState, ev: KeyboardEvent) -> Option<Transi
             shared.end_syllable()
         }
         _ if chinese && shared.is_zhuyin_key(ev) => shared.press_zhuyin(ev),
-        _ => return None,
+        _ => {
+            if ev.ksym.is_unicode() || ev.ksym.is_keypad() || ev.ksym == SYM_CAPSLOCK {
+                shared.settle_syllable();
+            }
+            return None;
+        }
     };
     Some(Transition::Spin(behavior))
 }
@@ -229,6 +247,179 @@ impl SharedState {
             None => EditorKeyBehavior::Bell,
         }
     }
+    /// 輸入其他內容之前結束未完成的音節。不成立時把注音符號當成文字留下。
+    pub(crate) fn settle_syllable(&mut self) {
+        let syl = self.syl.read();
+        self.syl.clear();
+        if self.is_known_syllable(syl) {
+            self.com.insert(Symbol::from(syl));
+        } else {
+            for ch in syl.to_string().chars() {
+                self.insert_grapheme(ch);
+            }
+        }
+    }
+    /// 依序刪除未完成的音節、取回最後一個音節修改，或復原最後一次確認。
+    fn instant_backspace(&mut self) -> EditorKeyBehavior {
+        if !self.syl.is_empty() {
+            self.syl.remove_last();
+        } else if self.com.len() > self.instant.from() {
+            let last = self.com.symbol_at(self.com.len() - 1);
+            self.com.remove_before_cursor();
+            if let Some(syl) = last.and_then(|sym| sym.to_syllable())
+                && self.syl.load(syl)
+            {
+                self.syl.remove_last();
+            }
+        } else if let Some(last) = self.instant.confirmed.pop() {
+            if last.is_symbol {
+                self.com.remove_before_cursor();
+            } else {
+                self.com.remove_selections(last.span);
+            }
+        }
+        EditorKeyBehavior::Absorb
+    }
+    /// 把最後 `len` 個字加入自訂詞，不受加詞方向影響，因為游標固定在最後。
+    fn learn_last(&mut self, len: usize) -> EditorKeyBehavior {
+        self.settle_syllable();
+        self.refresh_instant();
+        let Some((syllables, phrase)) = self.last_characters(len) else {
+            "加詞失敗：字數不符或夾雜符號".clone_into(&mut self.notice_buffer);
+            return EditorKeyBehavior::Bell;
+        };
+        let syllables: Vec<_> = syllables
+            .iter()
+            .zip(phrase.as_bytes().graphemes())
+            .map(|(syl, ch)| self.complete_reading(*syl, ch))
+            .collect();
+        let wid = self.string_table.intern(&phrase);
+        let known = self
+            .dict
+            .user_dict
+            .lookup(&syllables, LookupStrategy::Standard);
+        if known.iter().any(|(it, _)| *it == wid) {
+            self.notice_buffer = format!("已有：{phrase}");
+            return EditorKeyBehavior::Bell;
+        }
+        if self.learn_phrase(&syllables, &phrase).is_err() {
+            "加詞失敗：字數不符或夾雜符號".clone_into(&mut self.notice_buffer);
+            return EditorKeyBehavior::Bell;
+        }
+        self.notice_buffer = format!("加入：{phrase}");
+        // 固定剛加入的用字。跨過已確認的位置時逐字固定，詞界才不會重疊
+        let end = self.com.len();
+        let start = end - len;
+        let from = self.instant.from();
+        if start >= from {
+            self.fix_text(start..end, &phrase);
+        } else {
+            for (at, ch) in (start..end).zip(phrase.as_bytes().graphemes()) {
+                if at >= from {
+                    self.fix_text(at..at + 1, ch);
+                }
+            }
+        }
+        EditorKeyBehavior::Absorb
+    }
+    fn fix_text(&mut self, span: Range<usize>, text: &str) {
+        let wid = self.string_table.intern(text);
+        self.com.select(Selection {
+            start: span.start,
+            end: span.end,
+            wid,
+            kind: SelectionKind::Manual,
+        });
+    }
+    /// 最後 `len` 個音節與目前顯示的字。夾雜符號，或字與音節無法一一對應時回傳 `None`。
+    fn last_characters(&self, len: usize) -> Option<(Vec<Syllable>, String)> {
+        let start = self.com.len().checked_sub(len)?;
+        let syllables = self.com.symbols()[start..]
+            .iter()
+            .map(Symbol::to_syllable)
+            .collect::<Option<Vec<_>>>()?;
+        let confirmed = &self.instant.confirmed;
+        let confirmed = confirmed.iter().map(|c| (&c.span, &*c.text));
+        let sentence = self.instant.entries.first().into_iter();
+        let sentence = sentence.flat_map(|e| e.pieces.iter().map(|(span, text)| (span, &**text)));
+        let mut phrase = String::new();
+        for (span, text) in confirmed.chain(sentence) {
+            if span.end <= start {
+                continue;
+            }
+            let chars: Vec<_> = text.as_bytes().graphemes().collect();
+            if chars.len() != span.len() {
+                return None;
+            }
+            phrase.extend(chars.into_iter().skip(start.saturating_sub(span.start)));
+        }
+        (phrase.as_bytes().graphemes().count() == len).then_some((syllables, phrase))
+    }
+    /// 把只打了一部分的音節補成這個字的完整讀音，之後打完整注音時才找得到。
+    ///
+    /// 沒有聲調可能是省略，也可能是一聲。有多種讀音符合時無法判斷，維持原樣。
+    fn complete_reading(&self, syl: Syllable, ch: &str) -> Syllable {
+        let Some(wid) = self.string_table.get_wid(ch) else {
+            return syl;
+        };
+        if syl.has_tone() {
+            return syl;
+        }
+        let with = |bases: Vec<Syllable>, parts: &[Bopomofo]| -> Vec<Syllable> {
+            let mut out = bases.clone();
+            for base in bases {
+                out.extend(parts.iter().map(|part| {
+                    let mut syl = base;
+                    syl.update(*part);
+                    syl
+                }));
+            }
+            out
+        };
+        let mut bases = vec![syl];
+        if !syl.has_medial() && !syl.has_rime() {
+            bases = with(bases, &[Bopomofo::I, Bopomofo::U, Bopomofo::IU]);
+        }
+        if !syl.has_rime() {
+            bases = with(
+                bases,
+                &[
+                    Bopomofo::A,
+                    Bopomofo::O,
+                    Bopomofo::E,
+                    Bopomofo::EH,
+                    Bopomofo::AI,
+                    Bopomofo::EI,
+                    Bopomofo::AU,
+                    Bopomofo::OU,
+                    Bopomofo::AN,
+                    Bopomofo::EN,
+                    Bopomofo::ANG,
+                    Bopomofo::ENG,
+                    Bopomofo::ER,
+                ],
+            );
+        }
+        bases = with(
+            bases,
+            &[
+                Bopomofo::TONE2,
+                Bopomofo::TONE3,
+                Bopomofo::TONE4,
+                Bopomofo::TONE5,
+            ],
+        );
+        let mut readings = bases.into_iter().filter(|reading| {
+            self.dict
+                .lookup(&[*reading], LookupStrategy::Standard)
+                .iter()
+                .any(|entry| entry.wid == wid)
+        });
+        match (readings.next(), readings.next()) {
+            (Some(reading), None) => reading,
+            _ => syl,
+        }
+    }
     fn move_highlight(&mut self, mv: Move) -> EditorKeyBehavior {
         self.instant.highlight = step(
             self.instant.highlight,
@@ -264,23 +455,86 @@ impl SharedState {
         if end >= self.com.len() && covers_pending {
             return self.commit_text(self.confirmed_text() + &entry.text);
         }
-        for (span, text) in entry.pieces {
-            let wid = self.string_table.intern(&text);
-            self.com.select(Selection {
-                start: span.start,
-                end: span.end,
-                wid,
-                kind: SelectionKind::Manual,
-            });
+        self.confirm_pieces(entry.pieces, entry.text);
+        EditorKeyBehavior::Absorb
+    }
+    fn confirm_pieces(&mut self, pieces: Vec<(Range<usize>, String)>, text: String) {
+        let from = self.instant.from();
+        let end = pieces.last().map_or(from, |(span, _)| span.end);
+        for (span, text) in pieces {
+            self.fix_text(span, &text);
         }
         self.instant.confirmed.push(Confirmed {
             span: from..end,
-            text: entry.text,
+            text,
             is_symbol: false,
         });
-        EditorKeyBehavior::Absorb
     }
-    fn commit_text(&mut self, text: String) -> EditorKeyBehavior {
+    /// 按鍵處理完後更新候選，並處理過長的內容。
+    pub(crate) fn settle_instant(&mut self) {
+        // 這個模式只在最後面輸入
+        self.com.move_cursor_to_end();
+        self.refresh_instant();
+        while self.unconfirmed_syllables() > MAX_UNCONFIRMED {
+            let Some((span, text)) = self
+                .instant
+                .entries
+                .first()
+                .and_then(|sentence| sentence.pieces.first())
+                .filter(|(span, _)| span.end <= self.com.len())
+                .cloned()
+            else {
+                break;
+            };
+            self.confirm_pieces(vec![(span, text.clone())], text);
+            self.refresh_instant();
+        }
+        if self.last_key_behavior == EditorKeyBehavior::Absorb {
+            self.send_overflow();
+        }
+    }
+    fn unconfirmed_syllables(&self) -> usize {
+        let rest = self.com.symbols().iter().skip(self.instant.from());
+        rest.filter(|sym| sym.is_syllable()).count() + usize::from(!self.syl.is_empty())
+    }
+    /// 組字區過長時，從最前面送出已確認的詞。
+    fn send_overflow(&mut self) {
+        let mut excess = self
+            .com
+            .len()
+            .saturating_sub(self.options.auto_commit_threshold);
+        let mut text = String::new();
+        let mut sent = 0;
+        while excess > 0 && !self.instant.confirmed.is_empty() {
+            let first = self.instant.confirmed.remove(0);
+            excess = excess.saturating_sub(first.span.len());
+            sent += first.span.len();
+            text.push_str(&first.text);
+        }
+        if sent == 0 {
+            return;
+        }
+        self.com.remove_front(sent);
+        for confirmed in &mut self.instant.confirmed {
+            confirmed.span = confirmed.span.start - sent..confirmed.span.end - sent;
+        }
+        self.commit_buffer = text;
+        self.last_key_behavior = EditorKeyBehavior::Commit;
+        self.refresh_instant();
+    }
+    /// 立即結束組字時應該留下的文字：已確認的詞、整句與不成立的注音。
+    pub(crate) fn instant_final_text(&self) -> Option<String> {
+        let mut text = self.confirmed_text();
+        if let Some(sentence) = self.instant.entries.first() {
+            text.push_str(&sentence.text);
+        }
+        let pending = self.syl.read();
+        if !self.is_known_syllable(pending) {
+            text.push_str(&pending.to_string());
+        }
+        (!text.is_empty()).then_some(text)
+    }
+    pub(crate) fn commit_text(&mut self, text: String) -> EditorKeyBehavior {
         self.clear_instant();
         self.commit_buffer = text;
         EditorKeyBehavior::Commit
@@ -335,6 +589,11 @@ impl SharedState {
             page,
             total_pages,
         }
+    }
+    /// 遠端結果改變後，即使輸入相同也要重新計算。
+    pub(crate) fn recompute_instant(&mut self) {
+        self.instant.computed_for = None;
+        self.refresh_instant();
     }
     /// 內容有變時重新計算候選，並把反白移回第一個。
     pub(crate) fn refresh_instant(&mut self) {

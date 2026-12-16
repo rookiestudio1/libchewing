@@ -1,17 +1,19 @@
 //! 即時候選模式的整合測試。
 
 use super::{
-    ConversionEngineKind, Editor, EditorBuilder, EditorKeyBehavior, InstantView,
-    instant::Confirmed, zhuyin_layout::Hsu,
+    ConversionEngineKind, Editor, EditorBuilder, EditorKeyBehavior, InstantView, LanguageMode,
+    SymbolSelector, UserPhraseAddDirection, google_tests::Lcg, instant::Confirmed,
+    zhuyin_layout::Hsu,
 };
 use crate::{
     conversion::{
         Selection, SelectionKind, Symbol,
-        remote::testing::{syllables, words},
+        remote::testing::{FakeConverter, request, syllables, words},
     },
+    dictionary::LookupStrategy,
     input::{
         KeyboardEvent,
-        keymap::{QWERTY_MAP, map_ascii},
+        keymap::{KEYPAD_MAP, QWERTY_MAP, map_ascii},
         keysym::*,
     },
     user::UserDict,
@@ -28,6 +30,7 @@ fn instant_editor(entries: &[(&str, &str)], user_words: &[(&str, &str)]) -> Edit
         .string_table(string_table)
         .static_dict(static_dict)
         .user_dict(user_dict)
+        .symbol_selector(SymbolSelector::new("…\n※\n".as_bytes()).unwrap())
         .build();
     editor.set_editor_options(|opt| {
         opt.conversion_engine = ConversionEngineKind::FuzzyChewingEngine;
@@ -381,4 +384,431 @@ fn disabled_option_has_no_view() {
     let mut standard = instant_editor(CHINA, &[]);
     standard.set_editor_options(|opt| opt.conversion_engine = ConversionEngineKind::ChewingEngine);
     assert_eq!(None, standard.instant_view());
+}
+
+const SKY: &[(&str, &str)] = &[("天", "ㄊㄧㄢ"), ("田", "ㄊㄧㄢˊ"), ("聽", "ㄊㄧㄥ")];
+
+/// 輸入 ㄓㄍㄖ 並確認「中國」。
+fn confirm_china(ed: &mut Editor) {
+    type_keys(ed, "5eb");
+    move_to(ed, "中國");
+    press(ed, SYM_RETURN);
+    assert_eq!("中國ㄖ", preedit(ed));
+}
+
+fn set_language(ed: &mut Editor, mode: LanguageMode) {
+    ed.set_editor_options(|opt| opt.language_mode = mode);
+}
+
+/// Ctrl+數字加詞。
+fn add_phrase(ed: &mut Editor, len: u8) -> EditorKeyBehavior {
+    let mut event = map_ascii(&QWERTY_MAP, b'0' + len);
+    event.state = KeyboardEvent::builder().control().build().state;
+    ed.process_keyevent(event)
+}
+
+fn user_words(ed: &Editor, zhuyin: &str) -> Vec<String> {
+    let found = ed
+        .shared
+        .dict
+        .user_dict
+        .lookup(&syllables(zhuyin), LookupStrategy::Standard);
+    found
+        .into_iter()
+        .map(|(wid, _)| ed.shared.string_table.get_text(wid).unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn backspace_removes_one_symbol() {
+    let mut ed = instant_editor(SKY, &[]);
+    type_keys(&mut ed, "wu0");
+    for want in ["ㄊㄧ", "ㄊ", ""] {
+        assert_eq!(EditorKeyBehavior::Absorb, press(&mut ed, SYM_BACKSPACE));
+        assert_eq!(want, preedit(&ed));
+    }
+    assert_eq!(EditorKeyBehavior::Ignore, press(&mut ed, SYM_BACKSPACE));
+}
+
+#[test]
+fn backspace_reopens_previous_syllable() {
+    let mut ed = instant_editor(SKY, &[]);
+    type_keys(&mut ed, "wu0 ");
+    press(&mut ed, SYM_BACKSPACE);
+    assert_eq!("ㄊㄧ", preedit(&ed));
+    type_keys(&mut ed, "/");
+    assert_eq!("ㄊㄧㄥ", preedit(&ed));
+    assert_eq!("聽", highlight_text(&ed));
+}
+
+#[test]
+fn backspace_removes_tone_first() {
+    let mut ed = instant_editor(SKY, &[]);
+    type_keys(&mut ed, "wu06");
+    assert_eq!("ㄊㄧㄢˊ", preedit(&ed));
+    press(&mut ed, SYM_BACKSPACE);
+    assert_eq!("ㄊㄧㄢ", preedit(&ed));
+}
+
+#[test]
+fn backspace_undoes_confirmation() {
+    let mut ed = instant_editor(CHINA, &[]);
+    confirm_china(&mut ed);
+    press(&mut ed, SYM_BACKSPACE);
+    assert_eq!("中國", preedit(&ed));
+    press(&mut ed, SYM_BACKSPACE);
+    let shown = view(&ed);
+    assert_eq!("ㄓ ㄍ", shown.preedit);
+    assert_eq!(0, shown.confirmed_len);
+    assert!(texts(&ed).contains(&"中國") && texts(&ed).contains(&"這個"));
+}
+
+#[test]
+fn backspace_deletes_confirmed_symbol() {
+    let mut ed = instant_editor(CHINA, &[]);
+    type_keys(&mut ed, "5e<b");
+    assert_eq!("ㄓ ㄍ，ㄖ", preedit(&ed));
+    move_to(&mut ed, "中國");
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("中國，".len(), view(&ed).confirmed_len);
+    for want in ["中國，", "中國", "ㄓ ㄍ"] {
+        press(&mut ed, SYM_BACKSPACE);
+        assert_eq!(want, preedit(&ed));
+    }
+}
+
+#[test]
+fn punctuation_keeps_pending_zhuyin() {
+    let mut ed = instant_editor(CHINA, &[]);
+    type_keys(&mut ed, "5e<");
+    assert_eq!("ㄓ ㄍ，", preedit(&ed));
+    let sentence = highlight_text(&ed);
+    assert_eq!(3, sentence.chars().count());
+    assert!(sentence.ends_with('，'));
+    assert_eq!(EditorKeyBehavior::Commit, press(&mut ed, SYM_RETURN));
+    assert_eq!(sentence, ed.display_commit());
+}
+
+#[test]
+fn shift_letter_and_language_switch_keep_pending_zhuyin() {
+    let mut ed = instant_editor(CHINA, &[]);
+    type_keys(&mut ed, "5e");
+    set_language(&mut ed, LanguageMode::English);
+    assert_eq!("ㄓ ㄍ", preedit(&ed));
+    set_language(&mut ed, LanguageMode::Chinese);
+    assert_eq!("ㄓ ㄍ", preedit(&ed));
+    assert_eq!(2, ed.len());
+    set_language(&mut ed, LanguageMode::English);
+    type_keys(&mut ed, "A b");
+    assert_eq!("ㄓ ㄍA b", preedit(&ed));
+}
+
+#[test]
+fn invalid_syllable_becomes_text_on_language_switch() {
+    let mut ed = instant_editor(&china_and_collapse(), &[]);
+    type_keys(&mut ed, "5e1/6");
+    set_language(&mut ed, LanguageMode::English);
+    assert_eq!("ㄓ ㄍㄅㄥˊ", preedit(&ed));
+    let sentence = highlight_text(&ed);
+    assert!(sentence.ends_with("ㄅㄥˊ"));
+    press(&mut ed, SYM_RETURN);
+    assert_eq!(sentence, ed.display_commit());
+}
+
+#[test]
+fn keypad_digit_keeps_pending_zhuyin() {
+    let mut ed = instant_editor(CHINA, &[]);
+    type_keys(&mut ed, "5e");
+    ed.process_keyevent(map_ascii(&KEYPAD_MAP, b'1'));
+    assert_eq!("ㄓ ㄍ1", preedit(&ed));
+}
+
+#[test]
+fn symbol_menu_hides_and_restores_candidates() {
+    let mut ed = instant_editor(CHINA, &[]);
+    type_keys(&mut ed, "5e");
+    let before = view(&ed);
+    type_keys(&mut ed, "`");
+    assert!(ed.is_selecting());
+    assert_eq!("ㄓ ㄍ", preedit(&ed));
+    assert!(view(&ed).items.is_empty());
+    press(&mut ed, SYM_ESC);
+    assert_eq!(before, view(&ed));
+}
+
+#[test]
+fn symbol_selected_by_api_is_appended() {
+    let mut ed = instant_editor(CHINA, &[]);
+    type_keys(&mut ed, "5e`");
+    ed.select(0).unwrap();
+    assert_eq!("ㄓ ㄍ…", preedit(&ed));
+    assert!(highlight_text(&ed).ends_with('…'));
+    type_keys(&mut ed, "`");
+    ed.cancel_selecting().unwrap();
+    type_keys(&mut ed, "b");
+    assert_eq!("ㄓ ㄍ…ㄖ", preedit(&ed));
+}
+
+#[test]
+fn unsupported_layout_resets_to_normal_mode() {
+    let mut ed = instant_editor(&[CHINA, &[("新", "ㄒㄧㄣ")]].concat(), &[]);
+    confirm_china(&mut ed);
+    ed.set_syllable_editor(Box::new(Hsu::new()));
+    assert_eq!(None, ed.instant_view());
+    assert!(ed.is_empty());
+    type_keys(&mut ed, "cen ");
+    assert_eq!("新", ed.display());
+}
+
+#[test]
+fn clearing_either_buffer_updates_candidates() {
+    let mut ed = instant_editor(CHINA, &[]);
+    confirm_china(&mut ed);
+    ed.clear_syllable_editor();
+    assert_eq!("中國", preedit(&ed));
+    assert!(view(&ed).items.is_empty());
+    ed.clear_composition_editor();
+    assert_eq!("", preedit(&ed));
+    type_keys(&mut ed, "5");
+    assert_eq!("ㄓ", preedit(&ed));
+}
+
+#[test]
+fn add_phrase_takes_last_characters_in_both_directions() {
+    for dir in [
+        UserPhraseAddDirection::Forward,
+        UserPhraseAddDirection::Backward,
+    ] {
+        let mut ed = instant_editor(CHINA, &[]);
+        ed.set_editor_options(|opt| opt.user_phrase_add_dir = dir);
+        type_keys(&mut ed, "5eb");
+        let sentence = highlight_text(&ed);
+        assert_eq!(EditorKeyBehavior::Absorb, add_phrase(&mut ed, 3));
+        assert_eq!(format!("加入：{sentence}"), ed.notification());
+        assert_eq!("ㄓ ㄍ ㄖ", preedit(&ed));
+        assert_eq!(sentence, highlight_text(&ed));
+        // 只打聲母，也要補成完整讀音，之後打完整注音才找得到
+        let reading = CHINA.iter().find(|(word, _)| *word == sentence).unwrap().1;
+        assert_eq!(vec![sentence], user_words(&ed, reading));
+    }
+}
+
+#[test]
+fn add_phrase_longer_than_input_is_refused() {
+    let mut ed = instant_editor(CHINA, &[]);
+    type_keys(&mut ed, "5e");
+    assert_eq!(EditorKeyBehavior::Bell, add_phrase(&mut ed, 3));
+    assert_eq!("加詞失敗：字數不符或夾雜符號", ed.notification());
+    assert_eq!("ㄓ ㄍ", preedit(&ed));
+}
+
+#[test]
+fn add_phrase_across_confirmed_boundary() {
+    let mut ed = instant_editor(CHINA, &[]);
+    confirm_china(&mut ed);
+    assert_eq!(EditorKeyBehavior::Absorb, add_phrase(&mut ed, 3));
+    assert_eq!(vec!["中國人"], user_words(&ed, "ㄓㄨㄥ ㄍㄨㄛˊ ㄖㄣˊ"));
+    assert_eq!("中國ㄖ", preedit(&ed));
+    let rest = highlight_text(&ed);
+    press(&mut ed, SYM_RETURN);
+    assert_eq!(format!("中國{rest}"), ed.display_commit());
+}
+
+#[test]
+fn long_input_confirms_first_word() {
+    let mut ed = instant_editor(CHINA, &[]);
+    for typed in 1..=20 {
+        type_keys(&mut ed, "5e");
+        let shown = view(&ed);
+        let confirmed = shown.preedit[..shown.confirmed_len].chars().count();
+        let rest = shown.preedit[shown.confirmed_len..]
+            .split_whitespace()
+            .count();
+        assert!(rest <= 30);
+        assert_eq!(typed * 2, confirmed + rest);
+        assert_eq!(typed * 2 > 30, confirmed > 0);
+    }
+    press(&mut ed, SYM_RETURN);
+    assert_eq!(40, ed.display_commit().chars().count());
+}
+
+#[test]
+fn threshold_sends_only_confirmed_words() {
+    let mut ed = instant_editor(CHINA, &[]);
+    ed.set_editor_options(|opt| opt.auto_commit_threshold = 2);
+    assert_eq!(EditorKeyBehavior::Absorb, type_keys(&mut ed, "5eb "));
+    assert_eq!("ㄓ ㄍ ㄖ", preedit(&ed));
+    move_to(&mut ed, "中國");
+    press(&mut ed, SYM_RETURN);
+    // 確認後仍超過上限，先送出已確認的詞
+    assert_eq!(EditorKeyBehavior::Commit, ed.last_key_behavior());
+    assert_eq!("中國", ed.display_commit());
+    assert_eq!("ㄖ", preedit(&ed));
+    assert_eq!(0, view(&ed).confirmed_len);
+    assert_eq!("人", highlight_text(&ed));
+}
+
+#[test]
+fn history_is_untouched() {
+    let history = |ed: &Editor| {
+        let mut buf = vec![];
+        ed.shared
+            .dict
+            .user_history
+            .to_writer(&ed.shared.string_table, &mut buf)
+            .unwrap();
+        buf
+    };
+    let mut ed = instant_editor(CHINA, &[]);
+    let before = history(&ed);
+    for _ in 0..3 {
+        confirm_china(&mut ed);
+        assert_eq!(EditorKeyBehavior::Commit, press(&mut ed, SYM_RETURN));
+        type_keys(&mut ed, "5eb");
+        ed.commit().unwrap();
+    }
+    assert_eq!(before, history(&ed));
+}
+
+#[test]
+fn reply_waits_while_highlight_moved() {
+    let entries = &[
+        ("買", "ㄇㄞˇ"),
+        ("賣", "ㄇㄞˋ"),
+        ("菜", "ㄘㄞˋ"),
+        ("彩", "ㄘㄞˇ"),
+    ];
+    let mut ed = instant_editor(entries, &[]);
+    ed.set_editor_options(|opt| opt.conversion_engine = ConversionEngineKind::GoogleEngine);
+    let fake = FakeConverter::default();
+    ed.set_remote_converter(fake.boxed());
+    type_keys(&mut ed, "a9h9 ");
+    let shown = highlight_text(&ed);
+    let remote = if shown.starts_with('買') {
+        "賣彩"
+    } else {
+        "買菜"
+    };
+    press(&mut ed, SYM_RIGHT);
+    let moved = view(&ed);
+    fake.reply(request("mai cai", ""), Some(remote));
+    assert!(!ed.remote_pending());
+    assert!(!ed.apply_remote());
+    assert_eq!(moved, view(&ed));
+    press(&mut ed, SYM_LEFT);
+    assert!(ed.remote_pending());
+    assert_eq!(shown, highlight_text(&ed));
+    press(&mut ed, SYM_RIGHT);
+    type_keys(&mut ed, "a");
+    assert!(ed.remote_pending());
+    assert!(ed.apply_remote());
+    assert!(highlight_text(&ed).starts_with(remote));
+}
+
+#[test]
+fn final_text_includes_everything() {
+    let mut ed = instant_editor(&china_and_collapse(), &[]);
+    assert_eq!(None, ed.instant_final_text());
+    assert!(ed.commit().is_err());
+    confirm_china(&mut ed);
+    type_keys(&mut ed, " 1/6");
+    assert_eq!("中國ㄖ ㄅㄥˊ", preedit(&ed));
+    assert_eq!(Some("中國人ㄅㄥˊ".to_owned()), ed.instant_final_text());
+    ed.commit().unwrap();
+    assert_eq!("中國人ㄅㄥˊ", ed.display_commit());
+    assert_eq!(EditorKeyBehavior::Commit, ed.last_key_behavior());
+    assert_eq!(None, ed.instant_final_text());
+}
+
+/// 已確認的位置、未確認的符號與未完成的音節總數。
+fn amount(ed: &Editor) -> usize {
+    ed.len() + usize::from(ed.entering_syllable())
+}
+
+#[test]
+fn random_keys_keep_invariants() {
+    let special = [
+        SYM_LEFT,
+        SYM_RIGHT,
+        SYM_RIGHT,
+        SYM_UP,
+        SYM_DOWN,
+        SYM_PAGEUP,
+        SYM_PAGEDOWN,
+        SYM_HOME,
+        SYM_END,
+        SYM_TAB,
+        SYM_DELETE,
+        SYM_RETURN,
+        SYM_RETURN,
+        SYM_BACKSPACE,
+        SYM_BACKSPACE,
+        SYM_ESC,
+    ];
+    let typed = b"5e5eb5j/eji6bp6wu01/67 34<>AZ`";
+    // 可用環境變數指定「起點,數量」執行更多組
+    let range = std::env::var("CHEWING_FUZZ_SEEDS").unwrap_or("0,15".into());
+    let (first, count) = range.split_once(',').expect("格式為「起點,數量」");
+    let first: u64 = first.parse().unwrap();
+    for seed in first..first + count.parse::<u64>().unwrap() {
+        let mut rng = Lcg(seed);
+        let entries = [&china_and_collapse(), SKY].concat();
+        let mut ed = instant_editor(&entries, &[("中華民國", "ㄓ ㄍ")]);
+        ed.set_editor_options(|opt| {
+            opt.candidates_per_page = 1 + seed as usize % 5;
+            opt.candidates_per_row = seed as usize % 4;
+            opt.auto_commit_threshold = 4 + seed as usize % 9;
+        });
+        for at in 0..200 {
+            let at = format!("種子 {seed}，第 {at} 步");
+            let before = view(&ed);
+            let amount_before = amount(&ed);
+            let confirmed = before.preedit[..before.confirmed_len].to_owned();
+            let mut shrinks = false;
+            match rng.below(20) {
+                0..=10 => {
+                    let key = typed[rng.below(typed.len())];
+                    ed.process_keyevent(map_ascii(&QWERTY_MAP, key));
+                }
+                11..=17 => {
+                    let key = special[rng.below(special.len())];
+                    shrinks = key == SYM_BACKSPACE || key == SYM_ESC;
+                    let behavior = press(&mut ed, key);
+                    if key == SYM_RETURN && !before.items.is_empty() {
+                        let want = confirmed + &before.items[before.highlighted];
+                        // 送出的部分加上留在組字區的部分，必須以反白的文字開頭
+                        let mut got = String::new();
+                        if behavior == EditorKeyBehavior::Commit {
+                            got.push_str(ed.display_commit());
+                        }
+                        got.push_str(&preedit(&ed));
+                        assert!(got.starts_with(&want), "{at}：{got} 應以 {want} 開頭");
+                    }
+                }
+                18 => {
+                    let chinese = ed.editor_options().language_mode == LanguageMode::Chinese;
+                    let mode = if chinese {
+                        LanguageMode::English
+                    } else {
+                        LanguageMode::Chinese
+                    };
+                    set_language(&mut ed, mode);
+                }
+                _ => {
+                    add_phrase(&mut ed, 2 + rng.below(3) as u8);
+                }
+            }
+            let after = view(&ed);
+            assert!(
+                after.items.is_empty() || after.highlighted < after.items.len(),
+                "{at}"
+            );
+            assert!(after.preedit.is_char_boundary(after.confirmed_len), "{at}");
+            assert_eq!(after.items.is_empty(), after.total_pages == 0, "{at}");
+            if !shrinks && ed.last_key_behavior() != EditorKeyBehavior::Commit {
+                assert!(amount(&ed) >= amount_before, "{at}：輸入的內容消失了");
+            }
+            assert_eq!(ed.len(), ed.shared.com.cursor(), "{at}");
+        }
+    }
 }

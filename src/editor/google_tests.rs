@@ -901,10 +901,10 @@ fn enter_works_after_bopomofo_is_cleared() {
 }
 
 /// 固定種子的簡單亂數，讓失敗可以重現。
-struct Lcg(u64);
+pub(super) struct Lcg(pub(super) u64);
 
 impl Lcg {
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         self.0 = self
             .0
             .wrapping_mul(6364136223846793005)

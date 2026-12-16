@@ -17,6 +17,9 @@ What's New in libchewing 0.14.0 (unreleased)
     `set_remote_converter`, `remote_pending`, and `apply_remote`. Results from
     a remote service are applied asynchronously. The local engine is used when
     they are not available. Tones can be omitted.
+  - editor: new option `instant_candidates` that keeps the bopomofo in the
+    pre-edit buffer and lists candidates while typing. New API `instant_view`,
+    `instant_final_text`, and `finish_entering_syllable` support it.
 
 * Changes
   - BREAKING: dict: support for auto migration from the legacy

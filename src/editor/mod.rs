@@ -449,7 +449,9 @@ impl Editor {
     }
 
     pub fn set_syllable_editor(&mut self, syl: Box<dyn SyllableEditor>) {
+        let was_instant = self.shared.instant_active();
         self.shared.syl = syl;
+        self.after_mode_change(was_instant);
         info!("Set syllable editor: {}", self.shared.syl);
     }
     pub fn set_conversion_engine(&mut self, engine: Box<dyn ConversionEngine>) {
@@ -475,16 +477,21 @@ impl Editor {
         if !self.remote_pending() {
             return false;
         }
-        let before = self.display();
+        let before = (self.display(), self.instant_view());
         self.shared.remote.absorb();
         // 左邊的用字改變後，右邊各段的前文也不同了
         self.shared.request_remote();
-        before != self.display()
+        if self.shared.instant_active() {
+            self.shared.recompute_instant();
+        }
+        before != (self.display(), self.instant_view())
     }
     fn accepts_remote(&self) -> bool {
         let state = self.state.as_ref() as &dyn Any;
         self.shared.is_google()
             && self.shared.nth_conversion == 0
+            // 使用者移動反白後，候選不可自行改變
+            && (!self.shared.instant_active() || self.shared.instant.highlight == 0)
             && !state.is::<Selecting>()
             && !state.is::<QuickSelect>()
     }
@@ -507,10 +514,17 @@ impl Editor {
     }
     pub fn clear_composition_editor(&mut self) {
         self.shared.com.clear();
+        self.shared.instant = InstantState::default();
+        if self.shared.instant_active() {
+            self.shared.refresh_instant();
+        }
         self.shared.finish_sentence();
     }
     pub fn clear_syllable_editor(&mut self) {
         self.shared.syl.clear();
+        if self.shared.instant_active() {
+            self.shared.refresh_instant();
+        }
     }
     pub fn cursor(&self) -> usize {
         // TODO: maintain actual cursor affinity
@@ -526,9 +540,15 @@ impl Editor {
         F: FnOnce(&mut EditorOptions),
     {
         let old = self.shared.options;
+        let was_instant = self.shared.instant_active();
         update_op(&mut self.shared.options);
         if self.shared.options.language_mode != old.language_mode {
-            self.cancel_entering_syllable();
+            if was_instant {
+                // 注音已經有對應的候選，不可無聲消失
+                self.finish_entering_syllable();
+            } else {
+                self.cancel_entering_syllable();
+            }
         }
         if self.shared.options.conversion_engine != old.conversion_engine {
             let mut rule_filter = RuleFilter::new();
@@ -561,7 +581,26 @@ impl Editor {
                 )),
             }
         }
+        self.after_mode_change(was_instant);
         self.shared.sync_remote_flags();
+    }
+    /// 進入或離開即時候選模式時，兩邊的組字內容無法互通，一律清空。
+    fn after_mode_change(&mut self, was_instant: bool) {
+        if self.shared.instant_active() != was_instant {
+            self.clear();
+        } else if was_instant {
+            self.shared.refresh_instant();
+        }
+    }
+    /// 結束未完成的音節並保留內容，不成立的注音以文字留下。
+    pub fn finish_entering_syllable(&mut self) {
+        if !self.shared.syl.is_empty() {
+            self.shared.settle_syllable();
+        }
+        self.state = Box::new(Entering);
+        if self.shared.instant_active() {
+            self.shared.refresh_instant();
+        }
     }
     pub fn entering_syllable(&self) -> bool {
         !self.shared.syl.is_empty()
@@ -665,7 +704,9 @@ impl Editor {
             if let Some(shown) = &shown {
                 self.shared.keep_after_edit(shown);
             }
-            if self.shared.last_key_behavior == EditorKeyBehavior::Absorb {
+            if self.shared.instant_active() {
+                self.shared.settle_instant();
+            } else if self.shared.last_key_behavior == EditorKeyBehavior::Absorb {
                 self.shared.try_auto_commit();
             }
             self.update_remote();
@@ -739,6 +780,15 @@ impl Editor {
             .instant_active()
             .then(|| self.shared.instant_view(self.is_selecting()))
     }
+    /// 即時候選模式立即結束組字時應該留下的文字，沒有內容時回傳 `None`。
+    ///
+    /// 用於組字被其他程式中斷，避免在文件中留下注音。
+    pub fn instant_final_text(&self) -> Option<String> {
+        self.shared
+            .instant_active()
+            .then(|| self.shared.instant_final_text())
+            .flatten()
+    }
     /// TODO: doc, rename this to `render`?
     pub fn display(&self) -> String {
         self.shared.display()
@@ -749,6 +799,14 @@ impl Editor {
     }
     pub fn commit(&mut self) -> Result<(), EditorError> {
         expect_error("Unable to commit input", || {
+            if self.shared.instant_active() {
+                let Some(text) = self.shared.instant_final_text() else {
+                    bail!("Commit buffer is empty");
+                };
+                self.state = Box::new(Entering);
+                self.shared.last_key_behavior = self.shared.commit_text(text);
+                return Ok(());
+            }
             if self.shared.com.is_empty() {
                 bail!("Commit buffer is empty");
             }
@@ -1601,7 +1659,7 @@ impl Editor {
         }
         if self.shared.instant_active() {
             // 組字區保留原本的音節，縮寫展開、自動送出與固定選字都由即時候選處理
-            self.shared.refresh_instant();
+            self.shared.settle_instant();
             self.update_remote();
             return self.shared.last_key_behavior;
         }
