@@ -14,7 +14,7 @@ use chewing::{
     conversion::{Interval, Symbol},
     dictionary::LookupStrategy,
     editor::{
-        CharacterForm, ConversionEngineKind, Editor, EditorKeyBehavior, LanguageMode,
+        CharacterForm, ConversionEngineKind, Editor, EditorKeyBehavior, InstantView, LanguageMode,
         UserPhraseAddDirection,
         zhuyin_layout::{
             DaiChien26, Et, Et26, GinYieh, Hsu, Ibm, KeyboardLayoutCompat, Pinyin, Standard,
@@ -378,6 +378,8 @@ pub unsafe extern "C" fn chewing_config_has_option(
             | "chewing.auto_snapshot_selections"
             | "chewing.auto_wrap_cursor"
             | "chewing.keep_invalid_zhuyin"
+            | "chewing.instant_candidates"
+            | "chewing.candidates_per_row"
     );
 
     ret as c_int
@@ -437,6 +439,8 @@ pub unsafe extern "C" fn chewing_config_get_int(
         "chewing.auto_snapshot_selections" => option.auto_snapshot_selections as c_int,
         "chewing.auto_wrap_cursor" => option.auto_wrap_cursor as c_int,
         "chewing.keep_invalid_zhuyin" => option.keep_invalid_zhuyin as c_int,
+        "chewing.instant_candidates" => option.instant_candidates as c_int,
+        "chewing.candidates_per_row" => option.candidates_per_row as c_int,
         _ => ERROR,
     }
 }
@@ -569,6 +573,16 @@ pub unsafe extern "C" fn chewing_config_set_int(
         "chewing.keep_invalid_zhuyin" => {
             ensure_bool!(value);
             options.keep_invalid_zhuyin = value > 0;
+        }
+        "chewing.instant_candidates" => {
+            ensure_bool!(value);
+            options.instant_candidates = value > 0;
+        }
+        "chewing.candidates_per_row" => {
+            if !(1..=MAX_SELKEY as c_int).contains(&value) {
+                return ERROR;
+            }
+            options.candidates_per_row = value as usize;
         }
         _ => return ERROR,
     };
@@ -3035,6 +3049,201 @@ pub unsafe extern "C" fn chewing_keystroke_CheckAbsorb(ctx: *const ChewingContex
         EditorKeyBehavior::Bell => TRUE,
         _ => FALSE,
     }
+}
+
+/// 從即時候選的畫面內容取出一個數值，模式沒有作用時為 `off`。
+fn instant_number(
+    ctx: &ChewingContext,
+    off: c_int,
+    get: impl FnOnce(InstantView) -> c_int,
+) -> c_int {
+    ctx.editor.instant_view().map_or(off, get)
+}
+
+/// 交給呼叫端釋放的字串，`None` 為空字串。
+fn owned_cstr(text: Option<String>) -> *mut c_char {
+    match CString::new(text.unwrap_or_default()) {
+        Ok(cstr) => owned_into_raw(Owned::CString, cstr.into_raw()),
+        Err(_) => null_mut(),
+    }
+}
+
+/// 檢查即時候選模式是否有作用，有作用時為 1，否則為 0。
+///
+/// 除了開啟 `chewing.instant_candidates`，`chewing.conversion_engine` 也要設為
+/// [FUZZY_CHEWING_CONVERSION_ENGINE][super::public::FUZZY_CHEWING_CONVERSION_ENGINE]，
+/// 而且鍵盤排列要能省略聲調。
+///
+/// # Safety
+///
+/// This function should be called with valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chewing_instant_Check(ctx: *const ChewingContext) -> c_int {
+    let ctx = as_ref_or_return!(ctx, ERROR);
+    let _logger_guard = init_scoped_logging(ctx.logger_fn, ctx.logger_data);
+
+    instant_number(ctx, FALSE, |_| TRUE)
+}
+
+/// 檢查 Shift＋字母是否會當成英文字的開頭，會的話為 1，否則為 0。
+///
+/// 為 1 時前端要把 Shift＋字母照常傳入，不可為了大寫字母暫時切換成英文模式。
+///
+/// # Safety
+///
+/// This function should be called with valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chewing_instant_acceptsEnglish(ctx: *const ChewingContext) -> c_int {
+    let ctx = as_ref_or_return!(ctx, ERROR);
+    let _logger_guard = init_scoped_logging(ctx.logger_fn, ctx.logger_data);
+
+    ctx.editor.accepts_english_letters() as c_int
+}
+
+/// 取得即時候選模式的組字區內容：已確認的文字，加上以空格分隔的注音。
+///
+/// 游標固定在最後面。模式沒有作用時為空字串。
+///
+/// 回傳的字串要用 [chewing_free][super::setup::chewing_free] 釋放。
+///
+/// # Safety
+///
+/// This function should be called with valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chewing_instant_preedit_String(ctx: *const ChewingContext) -> *mut c_char {
+    let ctx = as_ref_or_return!(ctx, owned_cstr(None));
+    let _logger_guard = init_scoped_logging(ctx.logger_fn, ctx.logger_data);
+
+    owned_cstr(ctx.editor.instant_view().map(|view| view.preedit))
+}
+
+/// 取得 [chewing_instant_preedit_String] 開頭已確認部分的長度。
+///
+/// 單位是 UTF-8 的位元組，不是字數。
+///
+/// # Safety
+///
+/// This function should be called with valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chewing_instant_preedit_confirmedLen(ctx: *const ChewingContext) -> c_int {
+    let ctx = as_ref_or_return!(ctx, ERROR);
+    let _logger_guard = init_scoped_logging(ctx.logger_fn, ctx.logger_data);
+
+    instant_number(ctx, 0, |view| view.confirmed_len as c_int)
+}
+
+/// 取得即時候選目前這一頁的候選數，包含整句。
+///
+/// 選取符號期間為 0，這時要使用一般的候選函式。
+///
+/// # Safety
+///
+/// This function should be called with valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chewing_instant_cand_Total(ctx: *const ChewingContext) -> c_int {
+    let ctx = as_ref_or_return!(ctx, ERROR);
+    let _logger_guard = init_scoped_logging(ctx.logger_fn, ctx.logger_data);
+
+    instant_number(ctx, 0, |view| view.items.len() as c_int)
+}
+
+/// 取得即時候選目前這一頁的第 *index* 個候選，從 0 起。
+///
+/// 超出範圍時為空字串。
+///
+/// 回傳的字串要用 [chewing_free][super::setup::chewing_free] 釋放。
+///
+/// # Safety
+///
+/// This function should be called with valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chewing_instant_cand_string_by_index(
+    ctx: *const ChewingContext,
+    index: c_int,
+) -> *mut c_char {
+    let ctx = as_ref_or_return!(ctx, owned_cstr(None));
+    let _logger_guard = init_scoped_logging(ctx.logger_fn, ctx.logger_data);
+
+    let index = usize::try_from(index).ok();
+    let view = ctx.editor.instant_view();
+    owned_cstr(view.and_then(|view| view.items.into_iter().nth(index?)))
+}
+
+/// 檢查即時候選目前這一頁的第 0 個候選是否為整句，是的話為 1，否則為 0。
+///
+/// # Safety
+///
+/// This function should be called with valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chewing_instant_cand_hasSentence(ctx: *const ChewingContext) -> c_int {
+    let ctx = as_ref_or_return!(ctx, ERROR);
+    let _logger_guard = init_scoped_logging(ctx.logger_fn, ctx.logger_data);
+
+    instant_number(ctx, FALSE, |view| view.has_sentence as c_int)
+}
+
+/// 取得反白的候選在目前這一頁中的位置，從 0 起。沒有候選時為 -1。
+///
+/// # Safety
+///
+/// This function should be called with valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chewing_instant_cand_Current(ctx: *const ChewingContext) -> c_int {
+    let ctx = as_ref_or_return!(ctx, ERROR);
+    let _logger_guard = init_scoped_logging(ctx.logger_fn, ctx.logger_data);
+
+    instant_number(ctx, -1, |view| {
+        if view.items.is_empty() {
+            -1
+        } else {
+            view.highlighted as c_int
+        }
+    })
+}
+
+/// 取得即時候選目前的頁，從 0 起。
+///
+/// # Safety
+///
+/// This function should be called with valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chewing_instant_cand_CurrentPage(ctx: *const ChewingContext) -> c_int {
+    let ctx = as_ref_or_return!(ctx, ERROR);
+    let _logger_guard = init_scoped_logging(ctx.logger_fn, ctx.logger_data);
+
+    instant_number(ctx, 0, |view| view.page as c_int)
+}
+
+/// 取得即時候選的總頁數，沒有候選時為 0。
+///
+/// # Safety
+///
+/// This function should be called with valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chewing_instant_cand_TotalPage(ctx: *const ChewingContext) -> c_int {
+    let ctx = as_ref_or_return!(ctx, ERROR);
+    let _logger_guard = init_scoped_logging(ctx.logger_fn, ctx.logger_data);
+
+    instant_number(ctx, 0, |view| view.total_pages as c_int)
+}
+
+/// 取得立即結束組字時應該留下的文字，沒有內容時為空字串。
+///
+/// 組字區顯示的是注音，所以組字被其他程式中斷時，要換成這個文字。這個函式
+/// 不會結束組字；要送出並結束組字，使用
+/// [chewing_commit_preedit_buf][super::output::chewing_commit_preedit_buf]。
+///
+/// 回傳的字串要用 [chewing_free][super::setup::chewing_free] 釋放。
+///
+/// # Safety
+///
+/// This function should be called with valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chewing_instant_final_String(ctx: *const ChewingContext) -> *mut c_char {
+    let ctx = as_ref_or_return!(ctx, owned_cstr(None));
+    let _logger_guard = init_scoped_logging(ctx.logger_fn, ctx.logger_data);
+
+    owned_cstr(ctx.editor.instant_final_text())
 }
 
 /// Returns the number of keyboard layouts supported by the Chewing IM.

@@ -58,6 +58,8 @@ void test_has_option()
         ,"chewing.conversion_engine"
         ,"chewing.enable_fullwidth_toggle_key"
         ,"chewing.keep_invalid_zhuyin"
+        ,"chewing.instant_candidates"
+        ,"chewing.candidates_per_row"
     };
 
     ctx = chewing_new();

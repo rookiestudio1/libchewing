@@ -4,6 +4,7 @@ set(ALL_TESTCASES
     test-easy-symbol
     test-error-handling
     test-fullshape
+    test-instant
     test-keyboard
     test-keyboardless
     test-logger

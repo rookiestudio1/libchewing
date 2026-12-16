@@ -148,3 +148,18 @@ CHEWING_0.11 {
         chewing_get_defaultDictionaryNames;
         chewing_handle_KeyboardEvent;
 } CHEWING_0.10;
+
+CHEWING_0.14 {
+    global:
+        chewing_instant_Check;
+        chewing_instant_acceptsEnglish;
+        chewing_instant_cand_Current;
+        chewing_instant_cand_CurrentPage;
+        chewing_instant_cand_Total;
+        chewing_instant_cand_TotalPage;
+        chewing_instant_cand_hasSentence;
+        chewing_instant_cand_string_by_index;
+        chewing_instant_final_String;
+        chewing_instant_preedit_String;
+        chewing_instant_preedit_confirmedLen;
+} CHEWING_0.11;

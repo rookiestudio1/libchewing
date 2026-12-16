@@ -81,6 +81,17 @@ EXPORTS
     chewing_handle_Tab;
     chewing_handle_Up;
     chewing_Init;
+    chewing_instant_Check;
+    chewing_instant_acceptsEnglish;
+    chewing_instant_cand_Current;
+    chewing_instant_cand_CurrentPage;
+    chewing_instant_cand_Total;
+    chewing_instant_cand_TotalPage;
+    chewing_instant_cand_hasSentence;
+    chewing_instant_cand_string_by_index;
+    chewing_instant_final_String;
+    chewing_instant_preedit_String;
+    chewing_instant_preedit_confirmedLen;
     chewing_interval_Enumerate;
     chewing_interval_Get;
     chewing_interval_hasNext;

@@ -1775,6 +1775,129 @@ int chewing_keystroke_CheckIgnore(const struct ChewingContext *ctx);
 int chewing_keystroke_CheckAbsorb(const struct ChewingContext *ctx);
 
 /**
+ * 檢查即時候選模式是否有作用，有作用時為 1，否則為 0。
+ *
+ * 除了開啟 `chewing.instant_candidates`，`chewing.conversion_engine` 也要設為
+ * [FUZZY_CHEWING_CONVERSION_ENGINE][super::public::FUZZY_CHEWING_CONVERSION_ENGINE]，
+ * 而且鍵盤排列要能省略聲調。
+ *
+ * # Safety
+ *
+ * This function should be called with valid pointers.
+ */
+int chewing_instant_Check(const struct ChewingContext *ctx);
+
+/**
+ * 檢查 Shift＋字母是否會當成英文字的開頭，會的話為 1，否則為 0。
+ *
+ * 為 1 時前端要把 Shift＋字母照常傳入，不可為了大寫字母暫時切換成英文模式。
+ *
+ * # Safety
+ *
+ * This function should be called with valid pointers.
+ */
+int chewing_instant_acceptsEnglish(const struct ChewingContext *ctx);
+
+/**
+ * 取得即時候選模式的組字區內容：已確認的文字，加上以空格分隔的注音。
+ *
+ * 游標固定在最後面。模式沒有作用時為空字串。
+ *
+ * 回傳的字串要用 [chewing_free][super::setup::chewing_free] 釋放。
+ *
+ * # Safety
+ *
+ * This function should be called with valid pointers.
+ */
+char *chewing_instant_preedit_String(const struct ChewingContext *ctx);
+
+/**
+ * 取得 [chewing_instant_preedit_String] 開頭已確認部分的長度。
+ *
+ * 單位是 UTF-8 的位元組，不是字數。
+ *
+ * # Safety
+ *
+ * This function should be called with valid pointers.
+ */
+int chewing_instant_preedit_confirmedLen(const struct ChewingContext *ctx);
+
+/**
+ * 取得即時候選目前這一頁的候選數，包含整句。
+ *
+ * 選取符號期間為 0，這時要使用一般的候選函式。
+ *
+ * # Safety
+ *
+ * This function should be called with valid pointers.
+ */
+int chewing_instant_cand_Total(const struct ChewingContext *ctx);
+
+/**
+ * 取得即時候選目前這一頁的第 *index* 個候選，從 0 起。
+ *
+ * 超出範圍時為空字串。
+ *
+ * 回傳的字串要用 [chewing_free][super::setup::chewing_free] 釋放。
+ *
+ * # Safety
+ *
+ * This function should be called with valid pointers.
+ */
+char *chewing_instant_cand_string_by_index(const struct ChewingContext *ctx, int index);
+
+/**
+ * 檢查即時候選目前這一頁的第 0 個候選是否為整句，是的話為 1，否則為 0。
+ *
+ * # Safety
+ *
+ * This function should be called with valid pointers.
+ */
+int chewing_instant_cand_hasSentence(const struct ChewingContext *ctx);
+
+/**
+ * 取得反白的候選在目前這一頁中的位置，從 0 起。沒有候選時為 -1。
+ *
+ * # Safety
+ *
+ * This function should be called with valid pointers.
+ */
+int chewing_instant_cand_Current(const struct ChewingContext *ctx);
+
+/**
+ * 取得即時候選目前的頁，從 0 起。
+ *
+ * # Safety
+ *
+ * This function should be called with valid pointers.
+ */
+int chewing_instant_cand_CurrentPage(const struct ChewingContext *ctx);
+
+/**
+ * 取得即時候選的總頁數，沒有候選時為 0。
+ *
+ * # Safety
+ *
+ * This function should be called with valid pointers.
+ */
+int chewing_instant_cand_TotalPage(const struct ChewingContext *ctx);
+
+/**
+ * 取得立即結束組字時應該留下的文字，沒有內容時為空字串。
+ *
+ * 組字區顯示的是注音，所以組字被其他程式中斷時，要換成這個文字。這個函式
+ * 不會結束組字；要送出並結束組字，使用
+ * [chewing_commit_preedit_buf][super::output::chewing_commit_preedit_buf]。
+ *
+ * 回傳的字串要用 [chewing_free][super::setup::chewing_free] 釋放。
+ *
+ * # Safety
+ *
+ * This function should be called with valid pointers.
+ */
+char *chewing_instant_final_String(const struct ChewingContext *ctx);
+
+/**
  * Returns the number of keyboard layouts supported by the Chewing IM.
  *
  * # Safety

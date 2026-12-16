@@ -239,6 +239,47 @@ pub mod output {
     pub use super::public::IntervalType;
 }
 
+/// 即時候選模式的畫面內容。
+///
+/// 組字區一直顯示注音，同時列出整句與開頭的詞供使用者確認。翻頁、移動反白與
+/// 確認都以按鍵函式處理，前端每次按鍵之後依這裡的函式更新畫面。
+///
+/// 上下鍵的移動方式依 `chewing.candidates_per_row` 決定，要設成畫面上每一列的
+/// 候選數。候選直排時設為 1。
+///
+/// # Examples
+///
+/// ```c
+/// chewing_config_set_int(ctx, "chewing.conversion_engine",
+///                        FUZZY_CHEWING_CONVERSION_ENGINE);
+/// chewing_config_set_int(ctx, "chewing.instant_candidates", 1);
+/// chewing_config_set_int(ctx, "chewing.candidates_per_row", 1);
+///
+/// char *preedit = chewing_instant_preedit_String(ctx);
+/// draw_preedit(preedit);
+/// chewing_free(preedit);
+///
+/// int current = chewing_instant_cand_Current(ctx);
+/// for (int i = 0; i < chewing_instant_cand_Total(ctx); ++i) {
+///     char *text = chewing_instant_cand_string_by_index(ctx, i);
+///     draw_candidate(text, i == current);
+///     chewing_free(text);
+/// }
+/// ```
+pub mod instant {
+    pub use super::io::chewing_instant_Check;
+    pub use super::io::chewing_instant_acceptsEnglish;
+    pub use super::io::chewing_instant_cand_Current;
+    pub use super::io::chewing_instant_cand_CurrentPage;
+    pub use super::io::chewing_instant_cand_Total;
+    pub use super::io::chewing_instant_cand_TotalPage;
+    pub use super::io::chewing_instant_cand_hasSentence;
+    pub use super::io::chewing_instant_cand_string_by_index;
+    pub use super::io::chewing_instant_final_String;
+    pub use super::io::chewing_instant_preedit_String;
+    pub use super::io::chewing_instant_preedit_confirmedLen;
+}
+
 /// Userphrase handling.
 pub mod userphrase {
     pub use super::io::chewing_userphrase_add;
