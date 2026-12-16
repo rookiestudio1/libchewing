@@ -17,6 +17,22 @@ const USAGE: &str = "用法：instant_eval <詞典目錄> <詞表> [--latency | 
 const ZHUYIN: &str = "ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ";
 const KEYS: &[u8] = b"1qaz2wsxedcrfv5tgbyhnujm8ik,9ol.0p;/-";
 const TONES: &[char] = &['ˉ', 'ˊ', 'ˇ', 'ˋ', '˙'];
+const TONE_KEYS: &[u8] = b" 6347";
+/// 以空白鍵分開的英文句子，大寫字母代表按住 Shift。
+const ENGLISH: &[&str] = &[
+    "how are you",
+    "thank you so much",
+    "I love you",
+    "he is so good",
+    "do you have time",
+    "see you in the meeting",
+    "we need to go now",
+    "please send me an email",
+    "this is my new phone",
+    "can you help me with this",
+    "I am on the way home",
+    "let us go to the office and have a meeting",
+];
 /// 測速用的句子，共 35 個音節。
 const SENTENCES: &[&str] = &[
     "ㄨㄛ ㄐㄧㄣ ㄊㄧㄢ ㄧㄠ ㄑㄩ ㄊㄞ ㄅㄟ ㄕㄤ ㄅㄢ",
@@ -27,6 +43,8 @@ const SENTENCES: &[&str] = &[
 
 #[derive(Clone, Copy)]
 enum Typing {
+    /// 一聲以空白鍵表示。
+    Toned,
     Toneless,
     Initials,
 }
@@ -37,12 +55,18 @@ impl Typing {
         for syl in syllables {
             let symbols = syl.chars().filter(|ch| !TONES.contains(ch));
             let take = match self {
-                Typing::Toneless => usize::MAX,
+                Typing::Toned | Typing::Toneless => usize::MAX,
                 Typing::Initials => 1,
             };
             for ch in symbols.take(take) {
                 let at = ZHUYIN.chars().position(|c| c == ch).expect("不是注音符號");
                 keys.push(map_ascii(&QWERTY_MAP, KEYS[at]));
+            }
+            if matches!(self, Typing::Toned) {
+                let tone = syl
+                    .chars()
+                    .find_map(|ch| TONES.iter().position(|it| *it == ch));
+                keys.push(map_ascii(&QWERTY_MAP, TONE_KEYS[tone.unwrap_or(0)]));
             }
         }
         keys
@@ -122,6 +146,18 @@ fn english(editor: &mut Editor, words: &[&str]) {
     );
 }
 
+/// 英文句子是否整句維持英文。單獨一個小寫字母（例如 `a`）不會當成英文。
+fn sentences(editor: &mut Editor) {
+    for sentence in ENGLISH {
+        editor.clear();
+        for key in sentence.bytes() {
+            editor.process_keyevent(map_ascii(&QWERTY_MAP, key));
+        }
+        let shown = editor.instant_view().expect("即時候選沒有作用");
+        println!("{sentence}\t→ {}", shown.items[0]);
+    }
+}
+
 /// 英文字夾在兩個中文詞之間時，整句含有這個字的比例。
 fn embedded(editor: &mut Editor, cases: &[(&str, Vec<&str>)], words: &[&str]) {
     for (name, typing) in [
@@ -163,6 +199,7 @@ fn has_english(editor: &Editor) -> bool {
 fn mixed(editor: &mut Editor, cases: &[(&str, Vec<&str>)]) {
     const SENTENCES: usize = 5000;
     for (name, typing) in [
+        ("完整聲調", Typing::Toned),
         ("不打聲調", Typing::Toneless),
         ("只打聲母", Typing::Initials),
     ] {
@@ -231,6 +268,18 @@ fn latency(editor: &mut Editor) {
             .collect();
         after_english.extend(times.split_off(times.len() - 5));
     }
+    let mut english = vec![];
+    for _ in 0..ROUNDS {
+        for sentence in ENGLISH {
+            editor.clear();
+            for key in sentence.bytes() {
+                let start = Instant::now();
+                editor.process_keyevent(map_ascii(&QWERTY_MAP, key));
+                std::hint::black_box(editor.instant_view());
+                english.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+    }
     let mut type_all = |syllables: &[&str], typing: Typing| -> Vec<f64> {
         editor.clear();
         let keys = typing.keys(syllables);
@@ -263,6 +312,7 @@ fn latency(editor: &mut Editor) {
         ("不打聲調，30 音節的最後 5 鍵", toneless),
         ("只打聲母，30 音節的最後 5 鍵", initials),
         ("英文後接 22 音節的最後 5 鍵", after_english),
+        ("英文句子", english),
     ] {
         times.sort_by(f64::total_cmp);
         println!(
@@ -284,6 +334,7 @@ fn run(dict: &str, table: &str, mode: Option<&str>) -> Result<(), Box<dyn Error>
             .filter(|line| !line.starts_with('#'))
             .collect();
         english(&mut editor, &words);
+        sentences(&mut editor);
         return Ok(());
     }
     let cases: Vec<_> = table
