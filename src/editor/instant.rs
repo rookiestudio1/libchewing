@@ -284,6 +284,9 @@ impl SharedState {
     fn instant_backspace(&mut self) -> EditorKeyBehavior {
         if !self.syl.is_empty() {
             self.syl.remove_last();
+            if self.syl.is_empty() {
+                self.rejoin_split_syllable();
+            }
         } else if self.com.len() > self.instant.from() {
             let last = self.com.symbol_at(self.com.len() - 1);
             self.com.remove_before_cursor();
@@ -303,6 +306,22 @@ impl SharedState {
         let len = self.com.len();
         self.instant.breaks.retain(|at| *at <= len);
         EditorKeyBehavior::Absorb
+    }
+    /// 把自動切開的前一個音節接回注音緩衝區，讓使用者改打後面的注音時能合成同一個音。
+    ///
+    /// 例如打錯成 ㄅㄧㄜ 時會自動切成 ㄅㄧ 與 ㄜ，刪掉 ㄜ 再打 ㄠ 應該得到 ㄅㄧㄠ。
+    /// 以空白鍵或聲調結束的音節是使用者自己結束的，不接回。
+    fn rejoin_split_syllable(&mut self) {
+        let len = self.com.len();
+        if len <= self.instant.from() || self.instant.breaks.contains(&len) {
+            return;
+        }
+        let Some(syl) = self.com.symbol_at(len - 1).and_then(|sym| sym.to_syllable()) else {
+            return;
+        };
+        if !syl.has_tone() && self.syl.load(syl) {
+            self.com.remove_before_cursor();
+        }
     }
     /// 把最後 `len` 個字加入自訂詞，不受加詞方向影響，因為游標固定在最後。
     fn learn_last(&mut self, len: usize) -> EditorKeyBehavior {

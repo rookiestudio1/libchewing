@@ -442,6 +442,38 @@ fn backspace_reopens_previous_syllable() {
 }
 
 #[test]
+fn backspace_rejoins_automatically_split_syllable() {
+    let mut ed = instant_editor(SKY, &[]);
+    // ㄊㄧㄜ 查無此音，打 ㄜ 時自動切成 ㄊㄧ 與 ㄜ
+    type_keys(&mut ed, "wuk");
+    assert_eq!("ㄊㄧ ㄜ", preedit(&ed));
+    press(&mut ed, SYM_BACKSPACE);
+    assert_eq!("ㄊㄧ", preedit(&ed));
+    // 改打 ㄢ 要與前面的 ㄊㄧ 合成同一個音
+    type_keys(&mut ed, "0");
+    assert_eq!("ㄊㄧㄢ", preedit(&ed));
+    assert_eq!("天", highlight_text(&ed));
+}
+
+#[test]
+fn backspace_keeps_syllable_ended_by_space() {
+    let mut ed = instant_editor(SKY, &[]);
+    type_keys(&mut ed, "wu k");
+    press(&mut ed, SYM_BACKSPACE);
+    type_keys(&mut ed, "0");
+    assert_eq!("ㄊㄧ ㄢ", preedit(&ed));
+}
+
+#[test]
+fn backspace_keeps_syllable_ended_by_tone() {
+    let mut ed = instant_editor(&[("題", "ㄊㄧˊ"), ("天", "ㄊㄧㄢ")], &[]);
+    type_keys(&mut ed, "wu6k");
+    press(&mut ed, SYM_BACKSPACE);
+    type_keys(&mut ed, "0");
+    assert_eq!("ㄊㄧˊ ㄢ", preedit(&ed));
+}
+
+#[test]
 fn backspace_removes_tone_first() {
     let mut ed = instant_editor(SKY, &[]);
     type_keys(&mut ed, "wu06");
