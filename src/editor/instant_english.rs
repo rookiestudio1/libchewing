@@ -168,6 +168,30 @@ fn ascii_letters(text: &str) -> Option<Vec<char>> {
     text.chars().map(letter).collect()
 }
 
+/// 全為小寫的英文字改成詞表上的寫法，例如 `taiwan` 改為 `Taiwan`，全形維持全形。
+///
+/// 組字區保留使用者打的字，只在顯示與送出時轉換；含大寫字母的是使用者按 Shift 打的，
+/// 維持原樣。不是單一個英文字的文字也維持原樣。
+pub(super) fn in_usual_case(text: &str) -> String {
+    let letters = match ascii_letters(text) {
+        Some(letters) if letters.len() > 1 && !letters.iter().any(char::is_ascii_uppercase) => {
+            letters
+        }
+        _ => return text.to_owned(),
+    };
+    let word: String = letters.into_iter().collect();
+    let Some(usual) = english::canonical(&word) else {
+        return text.to_owned();
+    };
+    let upper = |(ch, usual): (char, u8)| match (usual.is_ascii_uppercase(), ch) {
+        (false, _) => ch,
+        // 全形小寫與大寫相差 0x20
+        (true, 'ａ'..='ｚ') => char::from_u32(ch as u32 - 0x20).unwrap_or(ch),
+        (true, _) => ch.to_ascii_uppercase(),
+    };
+    text.chars().zip(usual.bytes()).map(upper).collect()
+}
+
 fn bopomofos(syl: Syllable) -> impl Iterator<Item = Bopomofo> {
     [syl.initial(), syl.medial(), syl.rime(), syl.tone()]
         .into_iter()
@@ -522,7 +546,7 @@ impl SharedState {
             let Symbol::Grapheme(text) = symbol else {
                 break;
             };
-            pieces.push((at..at + 1, text.clone()));
+            pieces.push((at..at + 1, in_usual_case(text)));
             if ascii_letters(text).is_some() {
                 break;
             }

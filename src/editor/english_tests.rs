@@ -55,9 +55,9 @@ fn known_word_is_first() {
     let mut ed = english_editor(&[], &[]);
     type_keys(&mut ed, "google");
     let shown = view(&ed);
-    assert_eq!("google", shown.items[0]);
+    assert_eq!("Google", shown.items[0]);
     assert!(is_chinese(&shown.items[1]), "{:?}", shown.items);
-    assert_eq!("google", shown.preedit);
+    assert_eq!("Google", shown.preedit);
     assert_eq!(0, shown.confirmed_len);
 }
 
@@ -106,10 +106,10 @@ fn english_inside_a_sentence() {
 fn leading_word_is_offered_when_more_follows() {
     let mut ed = english_editor(SENTENCE, &[]);
     type_keys(&mut ed, "google");
-    assert_eq!(1, items(&ed).iter().filter(|it| *it == "google").count());
+    assert_eq!(1, items(&ed).iter().filter(|it| *it == "Google").count());
     type_keys(&mut ed, "e93");
-    assert_eq!("google改", items(&ed)[0]);
-    assert_eq!("google", items(&ed)[2]);
+    assert_eq!("Google改", items(&ed)[0]);
+    assert_eq!("Google", items(&ed)[2]);
 }
 
 #[test]
@@ -117,8 +117,8 @@ fn first_letter_absorbed_by_previous_syllable() {
     let mut ed = english_editor(SENTENCE, &[]);
     // j 與 i 原本會合成 ㄨㄛ
     type_keys(&mut ed, "jiphone");
-    assert!(["我iphone", "屋iphone"].contains(&&*items(&ed)[0]));
-    assert_eq!("ㄨiphone", preedit(&ed));
+    assert!(["我iPhone", "屋iPhone"].contains(&&*items(&ed)[0]));
+    assert_eq!("ㄨiPhone", preedit(&ed));
 }
 
 #[test]
@@ -126,8 +126,8 @@ fn last_letter_absorbed_by_next_syllable() {
     let mut ed = english_editor(&[("公", "ㄍㄨㄥ"), ("翁", "ㄨㄥ")], &[]);
     // 最後的 e 原本會與後面合成 ㄍㄨㄥ
     type_keys(&mut ed, "googlej/");
-    assert_eq!("google翁", items(&ed)[0]);
-    assert_eq!("googleㄨㄥ", preedit(&ed));
+    assert_eq!("Google翁", items(&ed)[0]);
+    assert_eq!("Googleㄨㄥ", preedit(&ed));
 }
 
 #[test]
@@ -143,7 +143,7 @@ fn space_between_english_words_is_kept() {
     assert_eq!("good", items(&ed)[0]);
     let mut ed = english_editor(SENTENCE, &[]);
     type_keys(&mut ed, "google ji3");
-    assert_eq!("google我", items(&ed)[0]);
+    assert_eq!("Google我", items(&ed)[0]);
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn dvorak_uses_visible_letters() {
     for key in "google".bytes() {
         ed.process_keyevent(map_ascii(&INVERTED_DVORAK_MAP, key));
     }
-    assert_eq!("google", items(&ed)[0]);
+    assert_eq!("Google", items(&ed)[0]);
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn fullwidth_mode_outputs_fullwidth() {
     let mut ed = english_editor(&[], &[]);
     ed.set_editor_options(|opt| opt.character_form = CharacterForm::Fullwidth);
     type_keys(&mut ed, "google");
-    assert_eq!("ｇｏｏｇｌｅ", items(&ed)[0]);
+    assert_eq!("Ｇｏｏｇｌｅ", items(&ed)[0]);
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn enter_commits_english() {
     let mut ed = english_editor(&[], &[]);
     type_keys(&mut ed, "google");
     assert_eq!(EditorKeyBehavior::Commit, press(&mut ed, SYM_RETURN));
-    assert_eq!("google", ed.display_commit());
+    assert_eq!("Google", ed.display_commit());
     assert!(ed.is_empty() && !ed.entering_syllable());
     assert_eq!("", preedit(&ed));
 }
@@ -196,15 +196,15 @@ fn enter_commits_english() {
 fn leading_english_is_confirmed_then_rest_converts() {
     let mut ed = english_editor(SENTENCE, &[]);
     type_keys(&mut ed, "googlee93fu6");
-    assert_eq!("google改期", items(&ed)[0]);
-    move_to(&mut ed, "google");
+    assert_eq!("Google改期", items(&ed)[0]);
+    move_to(&mut ed, "Google");
     assert_eq!(EditorKeyBehavior::Absorb, press(&mut ed, SYM_RETURN));
     let shown = view(&ed);
-    assert_eq!("googleㄍㄞˇ ㄑㄧˊ", shown.preedit);
+    assert_eq!("Googleㄍㄞˇ ㄑㄧˊ", shown.preedit);
     assert_eq!(6, shown.confirmed_len);
     assert_eq!("改期", shown.items[0]);
     press(&mut ed, SYM_RETURN);
-    assert_eq!("google改期", ed.display_commit());
+    assert_eq!("Google改期", ed.display_commit());
 }
 
 #[test]
@@ -212,10 +212,10 @@ fn rest_stays_editable_after_confirming_english() {
     let mut ed = english_editor(SENTENCE, &[]);
     // 最後的 ㄍㄞ 還沒打完，確認前面之後要能繼續打聲調
     type_keys(&mut ed, "googlee9");
-    move_to(&mut ed, "google");
+    move_to(&mut ed, "Google");
     press(&mut ed, SYM_RETURN);
     type_keys(&mut ed, "3");
-    assert_eq!("googleㄍㄞˇ", preedit(&ed));
+    assert_eq!("Googleㄍㄞˇ", preedit(&ed));
     assert_eq!("改", items(&ed)[0]);
 }
 
@@ -223,36 +223,36 @@ fn rest_stays_editable_after_confirming_english() {
 fn second_english_word_is_found_after_confirming_the_first() {
     let mut ed = english_editor(SENTENCE, &[]);
     type_keys(&mut ed, "google ji3meeting");
-    assert_eq!("google我meeting", items(&ed)[0]);
-    move_to(&mut ed, "google");
+    assert_eq!("Google我meeting", items(&ed)[0]);
+    move_to(&mut ed, "Google");
     press(&mut ed, SYM_RETURN);
-    assert_eq!("googleㄨㄛˇmeeting", preedit(&ed));
+    assert_eq!("Googleㄨㄛˇmeeting", preedit(&ed));
     assert_eq!("我meeting", items(&ed)[0]);
     press(&mut ed, SYM_RETURN);
-    assert_eq!("google我meeting", ed.display_commit());
+    assert_eq!("Google我meeting", ed.display_commit());
 }
 
 #[test]
 fn backspace_restores_confirmed_english() {
     let mut ed = english_editor(SENTENCE, &[]);
     type_keys(&mut ed, "googlee93");
-    move_to(&mut ed, "google");
+    move_to(&mut ed, "Google");
     press(&mut ed, SYM_RETURN);
     for _ in 0..3 {
         press(&mut ed, SYM_BACKSPACE);
     }
     assert_eq!(
-        ("google".into(), 6),
+        ("Google".into(), 6),
         (preedit(&ed), view(&ed).confirmed_len)
     );
     press(&mut ed, SYM_BACKSPACE);
     let shown = view(&ed);
-    assert_eq!(("google", 0), (&*shown.preedit, shown.confirmed_len));
-    assert_eq!("google", shown.items[0]);
+    assert_eq!(("Google", 0), (&*shown.preedit, shown.confirmed_len));
+    assert_eq!("Google", shown.items[0]);
     assert!(is_chinese(&shown.items[1]));
     press(&mut ed, SYM_BACKSPACE);
     type_keys(&mut ed, "e");
-    assert_eq!("google", items(&ed)[0]);
+    assert_eq!("Google", items(&ed)[0]);
 }
 
 #[test]
@@ -269,7 +269,7 @@ fn backspace_reevaluates() {
     assert_eq!("", preedit(&ed));
     // 刪掉的空白鍵不可影響後來的內容
     type_keys(&mut ed, "google");
-    assert_eq!("google", items(&ed)[0]);
+    assert_eq!("Google", items(&ed)[0]);
 }
 
 #[test]
@@ -302,7 +302,7 @@ fn long_input_with_english_is_confirmed() {
     assert!(view(&ed).confirmed_len > 0);
     press(&mut ed, SYM_RETURN);
     assert_eq!(
-        format!("google{}meeting", "我".repeat(40)),
+        format!("Google{}meeting", "我".repeat(40)),
         ed.display_commit()
     );
 }
@@ -313,7 +313,7 @@ fn add_phrase_with_english_is_refused() {
     type_keys(&mut ed, "google");
     assert_eq!(EditorKeyBehavior::Bell, add_phrase(&mut ed, 2));
     assert!(ed.notification().contains("加詞失敗"));
-    assert_eq!("google", items(&ed)[0]);
+    assert_eq!("Google", items(&ed)[0]);
     assert_eq!(0, ed.user_dict().iter().count());
 }
 
@@ -471,10 +471,10 @@ fn chosen_words_are_kept_on_disk() {
     };
     let (mut ed, mut other) = (open(), open());
     // 直接接受第一個候選，或只是逐詞確認，都不需要記錄
-    commit(&mut ed, "google", "google");
+    commit(&mut ed, "google", "Google");
     commit(&mut ed, "Claude", "Claude");
     type_keys(&mut ed, "googlee");
-    move_to(&mut ed, "google");
+    move_to(&mut ed, "Google");
     press(&mut ed, SYM_RETURN);
     press(&mut ed, SYM_ESC);
     assert!(!path.exists());
@@ -582,9 +582,9 @@ fn space_stays_when_words_are_confirmed_one_by_one() {
     }
     assert_eq!("good", preedit(&ed));
     type_keys(&mut ed, "google");
-    assert_eq!("good google", preedit(&ed));
+    assert_eq!("good Google", preedit(&ed));
     press(&mut ed, SYM_RETURN);
-    assert_eq!("good google", ed.display_commit());
+    assert_eq!("good Google", ed.display_commit());
     // 英文後面接中文時沒有空格
     type_keys(&mut ed, "good ji3");
     move_to(&mut ed, "good");
@@ -635,10 +635,14 @@ fn long_english_sentence_stays_english() {
 #[test]
 fn lone_a_and_i_follow_their_neighbors() {
     let words = [SENTENCE, COMMON].concat();
-    for keys in ["have a meeting", "i love you", "google a"] {
+    for (keys, shown) in [
+        ("have a meeting", "have a meeting"),
+        ("i love you", "i love you"),
+        ("google a", "Google a"),
+    ] {
         let mut ed = english_editor(&words, &[]);
         type_keys(&mut ed, keys);
-        assert_eq!(keys, items(&ed)[0]);
+        assert_eq!(shown, items(&ed)[0]);
     }
     let mut ed = english_editor(&words, &[]);
     type_keys(&mut ed, "a ji3");
@@ -655,7 +659,141 @@ fn space_typed_in_english_mode_is_kept() {
     type_keys(&mut ed, " ");
     set(&mut ed, LanguageMode::Chinese);
     type_keys(&mut ed, "google");
-    assert_eq!("我 google", items(&ed)[0]);
+    assert_eq!("我 Google", items(&ed)[0]);
     press(&mut ed, SYM_RETURN);
-    assert_eq!("我 google", ed.display_commit());
+    assert_eq!("我 Google", ed.display_commit());
+}
+
+#[test]
+fn canonical_spelling_when_typed_in_lowercase() {
+    let mut ed = english_editor(&[], &[]);
+    type_keys(&mut ed, "iphone");
+    assert_eq!("iPhone", items(&ed)[0]);
+    assert_eq!(EditorKeyBehavior::Commit, press(&mut ed, SYM_RETURN));
+    assert_eq!("iPhone", ed.display_commit());
+}
+
+#[test]
+fn typed_capitals_are_kept() {
+    let mut ed = english_editor(SENTENCE, &[]);
+    type_keys(&mut ed, "IPhone");
+    assert_eq!("IPhone", items(&ed)[0]);
+    press(&mut ed, SYM_ESC);
+    // 確認之後再輸入，仍照原樣
+    type_keys(&mut ed, "Iphonee93");
+    assert_eq!("Iphone改", items(&ed)[0]);
+    move_to(&mut ed, "Iphone");
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("Iphoneㄍㄞˇ", preedit(&ed));
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("Iphone改", ed.display_commit());
+}
+
+#[test]
+fn canonical_spelling_in_fullwidth() {
+    let mut ed = english_editor(&[], &[]);
+    ed.set_editor_options(|opt| opt.character_form = CharacterForm::Fullwidth);
+    type_keys(&mut ed, "iphone");
+    assert_eq!("ｉＰｈｏｎｅ", items(&ed)[0]);
+}
+
+#[test]
+fn canonical_spelling_survives_confirming() {
+    let mut ed = english_editor(SENTENCE, &[]);
+    type_keys(&mut ed, "iphonee93");
+    assert_eq!("iPhone改", items(&ed)[0]);
+    move_to(&mut ed, "iPhone");
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("iPhoneㄍㄞˇ", preedit(&ed));
+    assert_eq!("改", items(&ed)[0]);
+    // 復原成按鍵後仍是同一個字，沒有遺失按鍵
+    for _ in 0..3 {
+        press(&mut ed, SYM_BACKSPACE);
+    }
+    assert_eq!(
+        ("iPhone".into(), 6),
+        (preedit(&ed), view(&ed).confirmed_len)
+    );
+    press(&mut ed, SYM_BACKSPACE);
+    let shown = view(&ed);
+    assert_eq!(("iPhone", 0), (&*shown.preedit, shown.confirmed_len));
+    assert_eq!("iPhone", shown.items[0]);
+    press(&mut ed, SYM_BACKSPACE);
+    type_keys(&mut ed, "e");
+    assert_eq!("iPhone", items(&ed)[0]);
+    press(&mut ed, SYM_ESC);
+    // 後面接著英文字
+    type_keys(&mut ed, "youtube meeting");
+    move_to(&mut ed, "YouTube");
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("YouTube meeting", preedit(&ed));
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("YouTube meeting", ed.display_commit());
+}
+
+#[test]
+fn proper_nouns_are_english() {
+    let names = [
+        "Taiwan", "Japan", "America", "Monday", "January", "Taipei", "Tokyo", "English",
+    ];
+    for name in names {
+        let mut ed = english_editor(&[], &[]);
+        type_keys(&mut ed, &name.to_ascii_lowercase());
+        assert_eq!(name, items(&ed)[0]);
+    }
+}
+
+#[test]
+fn proper_noun_in_sentence() {
+    let words = [SENTENCE, COMMON].concat();
+    let mut ed = english_editor(&words, &[]);
+    type_keys(&mut ed, "i love taiwan");
+    assert_eq!("i love Taiwan", items(&ed)[0]);
+}
+
+#[test]
+fn common_words_stay_lowercase() {
+    for word in [
+        "march", "may", "august", "china", "turkey", "polish", "french",
+    ] {
+        assert_eq!(Some(word), super::english::canonical(word));
+    }
+}
+
+#[test]
+fn shift_typed_word_keeps_its_capital_after_backspace() {
+    let mut ed = english_editor(SENTENCE, &[]);
+    // 按 Shift 打的 Google 與詞表寫法相同，退回字中仍是大寫開頭的英文
+    type_keys(&mut ed, "Googlee93");
+    move_to(&mut ed, "Google");
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("Googleㄍㄞˇ", preedit(&ed));
+    for _ in 0..6 {
+        press(&mut ed, SYM_BACKSPACE);
+    }
+    assert_eq!("Goog", preedit(&ed));
+    assert_eq!("Goog", items(&ed)[0]);
+}
+
+#[test]
+fn proper_noun_between_chinese_words() {
+    let mut ed = english_editor(SENTENCE, &[]);
+    type_keys(&mut ed, "ji3taiwane93");
+    assert_eq!("我Taiwan改", items(&ed)[0]);
+    move_to(&mut ed, "我Taiwan改");
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("我Taiwan改", ed.display_commit());
+}
+
+#[test]
+fn chosen_word_keeps_its_usual_spelling() {
+    let mut ed = english_editor(&[("出席", "ㄔㄨ ㄒㄧˊ")], &[]);
+    assert_eq!("出席", first(&mut ed, "tv"));
+    commit(&mut ed, "tv", "TV");
+    assert!(ed.shared.chosen_words.contains("tv"));
+    assert_eq!("TV", first(&mut ed, "tv"));
+    // 改選中文之後就忘記
+    commit(&mut ed, "tv", "出席");
+    assert!(!ed.shared.chosen_words.contains("tv"));
+    assert_eq!("出席", first(&mut ed, "tv"));
 }

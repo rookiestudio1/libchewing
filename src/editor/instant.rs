@@ -9,7 +9,7 @@ use bstr::ByteSlice;
 
 use super::{
     CharacterForm, ConversionEngineKind, EditorKeyBehavior, LanguageMode, SharedState, Transition,
-    instant_english::{Mixed, is_letter},
+    instant_english::{Mixed, in_usual_case, is_letter},
     zhuyin_layout::KeyBehavior,
 };
 use crate::{
@@ -602,7 +602,7 @@ impl SharedState {
         for sym in unconfirmed {
             match sym {
                 Symbol::Syllable(syl) => push(&syl.to_string(), true),
-                Symbol::Grapheme(text) => push(text, false),
+                Symbol::Grapheme(text) => push(&in_usual_case(text), false),
             }
         }
         // 含英文的內容已經包含未完成的音節，除非它不成立
@@ -719,7 +719,8 @@ impl SharedState {
             .unwrap_or_default()
             .into_iter()
             .filter(|it| it.src.start >= from)
-            .map(|it| (it.src.to_range(), it.text.into_string()))
+            // 英文字以正確的大小寫顯示
+            .map(|it| (it.src.to_range(), in_usual_case(&it.text)))
             .collect()
     }
     fn compute_entries(&self, full: &Composition, from: usize) -> Vec<Entry> {
