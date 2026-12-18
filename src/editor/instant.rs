@@ -192,6 +192,8 @@ pub(crate) struct Entry {
     pub(crate) pieces: Vec<(Range<usize>, String)>,
     /// 含英文時的組字內容，`pieces` 的位置以它為準。
     pub(super) mixed: Option<Mixed>,
+    /// 原樣列出使用者打的注音，選取時直接送出。
+    pub(crate) raw_zhuyin: bool,
 }
 
 #[derive(Debug, Default)]
@@ -215,6 +217,8 @@ struct Content {
     from: usize,
     breaks: BTreeSet<usize>,
     form: CharacterForm,
+    /// 不成立的注音不在 `symbols` 中，但注音原文的候選會用到。
+    pending: Syllable,
 }
 
 impl InstantState {
@@ -225,6 +229,10 @@ impl InstantState {
     /// 第一個候選是否含有英文。
     pub(super) fn shows_english(&self) -> bool {
         self.entries.first().is_some_and(|it| it.mixed.is_some())
+    }
+    /// 整句的候選。只有注音原文時沒有整句。
+    pub(super) fn sentence(&self) -> Option<&Entry> {
+        self.entries.first().filter(|it| !it.raw_zhuyin)
     }
 }
 
@@ -386,7 +394,7 @@ impl SharedState {
         }
         let confirmed = &self.instant.confirmed;
         let confirmed = confirmed.iter().map(|c| (&c.span, &*c.text));
-        let sentence = self.instant.entries.first().into_iter();
+        let sentence = self.instant.sentence().into_iter();
         let sentence = sentence.flat_map(|e| e.pieces.iter().map(|(span, text)| (span, &**text)));
         let mut phrase = String::new();
         for (span, text) in confirmed.chain(sentence) {
@@ -497,6 +505,10 @@ impl SharedState {
             }
             return EditorKeyBehavior::Bell;
         };
+        // 注音原文涵蓋全部內容，而且不學習任何東西
+        if entry.raw_zhuyin {
+            return self.commit_text(self.confirmed_text() + &entry.text);
+        }
         self.learn_english(&entry);
         if let Some(mixed) = &entry.mixed {
             return self.confirm_mixed(mixed, entry.pieces.clone(), entry.text.clone());
@@ -583,7 +595,7 @@ impl SharedState {
     /// 立即結束組字時應該留下的文字：已確認的詞、整句與不成立的注音。
     pub(crate) fn instant_final_text(&self) -> Option<String> {
         let mut text = self.confirmed_text();
-        if let Some(sentence) = self.instant.entries.first() {
+        if let Some(sentence) = self.instant.sentence() {
             text.push_str(&sentence.text);
         }
         let pending = self.syl.read();
@@ -669,6 +681,7 @@ impl SharedState {
             from: self.instant.from(),
             breaks: self.instant.breaks.clone(),
             form: self.options.character_form,
+            pending: self.syl.read(),
         };
         let before = self.instant.computed_for.as_ref();
         if before == Some(&content) {
@@ -682,6 +695,11 @@ impl SharedState {
         let mut entries = self.compute_entries(&full, content.from);
         self.english_entries(&full, content.from, entries.first())
             .merge_into(&mut entries, self.options.candidates_per_page);
+        if let Some(raw) = self.raw_zhuyin_entry(content.from)
+            && entries.iter().all(|it| it.text != raw.text)
+        {
+            entries.push(raw);
+        }
         let texts = |entries: &[Entry]| entries.iter().map(|e| e.text.clone()).collect::<Vec<_>>();
         // 只是按了空白鍵而候選沒有改變時，反白也不變
         if !same_symbols || texts(&entries) != texts(&self.instant.entries) {
@@ -689,6 +707,34 @@ impl SharedState {
         }
         self.instant.entries = entries;
         self.instant.computed_for = Some(content);
+    }
+    /// 原樣列出未確認的注音，音節之間不留空格。沒有任何注音時為 `None`。
+    ///
+    /// 以組字區的原始內容為準，不用含英文的候選；不成立的注音也列出。
+    fn raw_zhuyin_entry(&self, from: usize) -> Option<Entry> {
+        let unconfirmed = &self.com.symbols()[from..];
+        let pending = self.syl.read();
+        let has_syllable = unconfirmed.iter().any(|sym| sym.is_syllable());
+        if !has_syllable && pending.is_empty() {
+            return None;
+        }
+        let mut text = String::new();
+        for sym in unconfirmed {
+            match sym {
+                Symbol::Syllable(syl) => text.push_str(&syl.to_string()),
+                Symbol::Grapheme(g) => text.push_str(&in_usual_case(g)),
+            }
+        }
+        if !pending.is_empty() {
+            text.push_str(&pending.to_string());
+        }
+        let end = self.com.len() + usize::from(self.is_known_syllable(pending));
+        Some(Entry {
+            pieces: vec![(from..end, text.clone())],
+            text,
+            mixed: None,
+            raw_zhuyin: true,
+        })
     }
     /// 未確認內容最前面的標點沒有其他選擇，直接視為已確認。
     ///
@@ -754,6 +800,7 @@ impl SharedState {
             text: pieces.iter().map(|(_, text)| &**text).collect(),
             pieces,
             mixed: None,
+            raw_zhuyin: false,
         };
         let mut seen = HashSet::from([sentence.text.clone()]);
         let mut entries = vec![sentence];
@@ -794,6 +841,7 @@ impl SharedState {
                         text,
                         pieces,
                         mixed: None,
+                        raw_zhuyin: false,
                     });
                 }
             }

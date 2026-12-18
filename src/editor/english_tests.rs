@@ -786,6 +786,18 @@ fn proper_noun_between_chinese_words() {
 }
 
 #[test]
+fn raw_zhuyin_keeps_chosen_english() {
+    let mut ed = english_editor(&[("出席", "ㄔㄨ ㄒㄧˊ")], &[]);
+    commit(&mut ed, "tv", "TV");
+    type_keys(&mut ed, "tv");
+    assert_eq!("TV", items(&ed)[0]);
+    ed.shared.instant.highlight = ed.shared.instant.entries.len() - 1;
+    assert_eq!(EditorKeyBehavior::Commit, press(&mut ed, SYM_RETURN));
+    assert_eq!("ㄔㄒ", ed.display_commit());
+    assert!(ed.shared.chosen_words.contains("tv"));
+}
+
+#[test]
 fn chosen_word_keeps_its_usual_spelling() {
     let mut ed = english_editor(&[("出席", "ㄔㄨ ㄒㄧˊ")], &[]);
     assert_eq!("出席", first(&mut ed, "tv"));

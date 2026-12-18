@@ -383,7 +383,7 @@ impl SharedState {
             Some(mixed) => mixed.words.clone(),
             None => vec![],
         };
-        let shown = self.instant.entries.first().map(words).unwrap_or_default();
+        let shown = self.instant.sentence().map(words).unwrap_or_default();
         for word in words(entry) {
             if !shown.contains(&word) {
                 self.chosen_words.add(&word);
@@ -555,6 +555,7 @@ impl SharedState {
             text: pieces.iter().map(|(_, text)| &**text).collect(),
             pieces,
             mixed: Some(mixed),
+            raw_zhuyin: false,
         }
     }
     /// 把 `words` 當成英文的整句。
@@ -582,6 +583,7 @@ impl SharedState {
             text: pieces.iter().map(|(_, text)| &**text).collect(),
             pieces,
             mixed: Some(mixed),
+            raw_zhuyin: false,
         })
     }
 }

@@ -67,11 +67,12 @@ fn texts(ed: &Editor) -> Vec<&str> {
     entries.iter().map(|e| &*e.text).collect()
 }
 
-/// 每個候選涵蓋的起點與終點。
+/// 每個候選涵蓋的起點與終點，不含注音原文。
 fn spans(ed: &Editor) -> Vec<(usize, usize)> {
     let entries = &ed.shared.instant.entries;
     entries
         .iter()
+        .filter(|e| !e.raw_zhuyin)
         .map(|e| {
             let (first, last) = (e.pieces.first().unwrap(), e.pieces.last().unwrap());
             (first.0.start, last.0.end)
@@ -118,7 +119,7 @@ fn confirmed_word_is_excluded() {
         is_symbol: false,
     });
     ed.shared.refresh_instant();
-    assert_eq!(vec!["人"], texts(&ed));
+    assert_eq!(vec!["人", "ㄖ"], texts(&ed));
     assert_eq!(vec![(2, 3)], spans(&ed));
 }
 
@@ -298,8 +299,77 @@ fn invalid_tail_is_kept() {
     let first = highlight_text(&ed);
     assert_eq!(EditorKeyBehavior::Absorb, press(&mut ed, SYM_RETURN));
     assert_eq!(format!("{first}ㄅㄥˊ"), preedit(&ed));
-    assert_eq!(EditorKeyBehavior::Bell, press(&mut ed, SYM_RETURN));
-    assert_eq!(format!("{first}ㄅㄥˊ"), preedit(&ed));
+    // 只剩不成立的注音時，唯一的候選是注音原文
+    assert_eq!(EditorKeyBehavior::Commit, press(&mut ed, SYM_RETURN));
+    assert_eq!(format!("{first}ㄅㄥˊ"), ed.display_commit());
+}
+
+/// 最後一個候選的文字。
+fn last_text(ed: &Editor) -> String {
+    texts(ed).last().expect("應該有候選").to_string()
+}
+
+/// 把反白移到最後一個候選。
+fn highlight_last(ed: &mut Editor) {
+    ed.shared.instant.highlight = ed.shared.instant.entries.len() - 1;
+}
+
+#[test]
+fn raw_zhuyin_is_last_candidate() {
+    let mut ed = instant_editor(CHINA, &[]);
+    type_keys(&mut ed, "5e");
+    assert_eq!("ㄓㄍ", last_text(&ed));
+    assert_ne!("ㄓㄍ", texts(&ed)[0]);
+}
+
+#[test]
+fn raw_zhuyin_keeps_tone_and_invalid_pending() {
+    let mut ed = instant_editor(&china_and_collapse(), &[]);
+    type_keys(&mut ed, "5e1/6");
+    assert_eq!("ㄓㄍㄅㄥˊ", last_text(&ed));
+}
+
+#[test]
+fn raw_zhuyin_keeps_punctuation() {
+    let mut ed = instant_editor(CHINA, &[]);
+    type_keys(&mut ed, "5e<b");
+    assert_eq!("ㄓㄍ，ㄖ", last_text(&ed));
+}
+
+#[test]
+fn raw_zhuyin_follows_invalid_pending() {
+    let mut ed = instant_editor(&china_and_collapse(), &[]);
+    type_keys(&mut ed, "5e1/6");
+    // 直接換聲調，中間不經過成立的 ㄅㄥ，組字區的音節完全沒變
+    type_keys(&mut ed, "3");
+    assert_eq!("ㄅㄥˇ", ed.shared.syl.read().to_string());
+    assert_eq!("ㄓㄍㄅㄥˇ", last_text(&ed));
+}
+
+#[test]
+fn choosing_raw_zhuyin_commits_it() {
+    let mut ed = instant_editor(CHINA, &[]);
+    type_keys(&mut ed, "5e");
+    highlight_last(&mut ed);
+    assert_eq!(EditorKeyBehavior::Commit, press(&mut ed, SYM_RETURN));
+    assert_eq!("ㄓㄍ", ed.display_commit());
+}
+
+#[test]
+fn raw_zhuyin_after_confirmed_word() {
+    let mut ed = instant_editor(CHINA, &[]);
+    confirm_china(&mut ed);
+    highlight_last(&mut ed);
+    assert_eq!(EditorKeyBehavior::Commit, press(&mut ed, SYM_RETURN));
+    assert_eq!("中國ㄖ", ed.display_commit());
+}
+
+#[test]
+fn final_text_does_not_repeat_raw_zhuyin() {
+    let mut ed = instant_editor(&china_and_collapse(), &[]);
+    type_keys(&mut ed, "1/6");
+    assert_eq!(vec!["ㄅㄥˊ"], texts(&ed));
+    assert_eq!(Some("ㄅㄥˊ".to_owned()), ed.shared.instant_final_text());
 }
 
 #[test]
