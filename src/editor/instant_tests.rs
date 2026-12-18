@@ -325,6 +325,18 @@ fn end_jumps_to_raw_zhuyin() {
 }
 
 #[test]
+fn end_reaches_raw_zhuyin_even_when_a_word_has_the_same_text() {
+    // 詞庫中的單一符號本身也是詞
+    let entries = &[("ㄏ", "ㄏ"), ("和", "ㄏㄜˊ"), ("好", "ㄏㄠˇ")];
+    let mut ed = instant_editor(entries, &[]);
+    type_keys(&mut ed, "c");
+    press(&mut ed, SYM_END);
+    let instant = &ed.shared.instant;
+    assert!(instant.entries[instant.highlight].raw_zhuyin);
+    assert_eq!("ㄏ", highlight_text(&ed));
+}
+
+#[test]
 fn raw_zhuyin_is_last_candidate() {
     let mut ed = instant_editor(CHINA, &[]);
     type_keys(&mut ed, "5e");

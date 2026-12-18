@@ -699,11 +699,8 @@ impl SharedState {
         let mut entries = self.compute_entries(&full, content.from);
         self.english_entries(&full, content.from, entries.first())
             .merge_into(&mut entries, self.options.candidates_per_page);
-        if let Some(raw) = self.raw_zhuyin_entry(content.from)
-            && entries.iter().all(|it| it.text != raw.text)
-        {
-            entries.push(raw);
-        }
+        // 即使有文字相同的詞也附加，End 才一定落在注音原文，其他候選的順序也不變
+        entries.extend(self.raw_zhuyin_entry(content.from));
         let texts = |entries: &[Entry]| entries.iter().map(|e| e.text.clone()).collect::<Vec<_>>();
         // 只是按了空白鍵而候選沒有改變時，反白也不變
         if !same_symbols || texts(&entries) != texts(&self.instant.entries) {
