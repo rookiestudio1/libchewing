@@ -315,6 +315,16 @@ fn highlight_last(ed: &mut Editor) {
 }
 
 #[test]
+fn end_jumps_to_raw_zhuyin() {
+    let mut ed = instant_editor(CHINA, &[]);
+    type_keys(&mut ed, "5e");
+    assert_eq!(EditorKeyBehavior::Absorb, press(&mut ed, SYM_END));
+    assert_eq!("ㄓㄍ", highlight_text(&ed));
+    press(&mut ed, SYM_RETURN);
+    assert_eq!("ㄓㄍ", ed.display_commit());
+}
+
+#[test]
 fn raw_zhuyin_is_last_candidate() {
     let mut ed = instant_editor(CHINA, &[]);
     type_keys(&mut ed, "5e");
@@ -405,12 +415,12 @@ fn escape_clears_everything() {
 }
 
 #[test]
-fn tab_end_delete_do_nothing() {
+fn tab_delete_do_nothing() {
     let mut ed = instant_editor(CHINA, &[]);
     type_keys(&mut ed, "5eb");
     press(&mut ed, SYM_RIGHT);
     let shown = view(&ed);
-    for key in [SYM_TAB, SYM_END, SYM_DELETE] {
+    for key in [SYM_TAB, SYM_DELETE] {
         assert_eq!(EditorKeyBehavior::Absorb, press(&mut ed, key));
         assert_eq!(shown, view(&ed));
     }

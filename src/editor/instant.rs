@@ -69,13 +69,14 @@ pub(super) fn next(shared: &mut SharedState, ev: KeyboardEvent) -> Option<Transi
         SYM_PAGEUP => shared.move_highlight(Move::PageUp),
         SYM_PAGEDOWN => shared.move_highlight(Move::PageDown),
         SYM_HOME => shared.move_highlight(Move::Home),
+        SYM_END => shared.move_highlight(Move::End),
         SYM_RETURN => shared.confirm_instant(),
         SYM_ESC => {
             shared.clear_instant();
             EditorKeyBehavior::Absorb
         }
         SYM_BACKSPACE => shared.instant_backspace(),
-        SYM_TAB | SYM_END | SYM_DELETE => EditorKeyBehavior::Absorb,
+        SYM_TAB | SYM_DELETE => EditorKeyBehavior::Absorb,
         _ if ev.ksym.is_digit() && ev.is_state_on(KeyState::Control) => match ev.ksym.to_digit() {
             Some(len @ 2..) => shared.learn_last(len as usize),
             _ => {
@@ -111,6 +112,8 @@ pub(crate) enum Move {
     PageUp,
     PageDown,
     Home,
+    /// 最後一個候選，也就是注音原文。
+    End,
 }
 
 /// 反白移動後的位置。索引 0 為整句，獨佔一列；1 起為開頭的詞，共 `words` 個。
@@ -131,6 +134,7 @@ pub(crate) fn step(
         Move::Prev => current.saturating_sub(1),
         Move::Next => current + 1,
         Move::Home => 0,
+        Move::End => words,
         Move::PageUp if page == 0 => current,
         Move::PageUp => page_start(page - 1),
         Move::PageDown if page == last_page => current,
@@ -889,6 +893,8 @@ mod tests {
         assert_eq!(9, s(9, Move::PageDown)); // 已在最後一頁，不移動
         assert_eq!(0, s(9, Move::PageUp)); // 第一頁的第一個是整句
         assert_eq!(0, s(9, Move::Home));
+        assert_eq!(11, s(3, Move::End));
+        assert_eq!(11, s(11, Move::End));
         assert_eq!(0, page_of(6, 6));
         assert_eq!(1, page_of(7, 6));
     }
@@ -904,6 +910,7 @@ mod tests {
                 Move::PageUp,
                 Move::PageDown,
                 Move::Home,
+                Move::End,
             ]
         };
         for mv in moves() {
