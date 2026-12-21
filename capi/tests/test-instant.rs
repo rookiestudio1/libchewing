@@ -195,7 +195,7 @@ fn bopomofo_stays_while_candidates_are_listed() -> Result<(), Box<dyn Error>> {
     ime.keys("5eb");
     assert_eq!("ㄓ ㄍ ㄖ", ime.preedit());
     assert_eq!(0, ime.confirmed_len());
-    assert_eq!(["中國人", "中國", "中"], ime.items()[..]);
+    assert_eq!(["中國人", "中國", "中", "ㄓㄍㄖ"], ime.items()[..]);
     assert_eq!(0, ime.highlighted());
     assert_eq!((0, 1, 1), ime.page());
     Ok(())
@@ -223,7 +223,7 @@ fn enter_on_a_word_confirms_only_that_word() -> Result<(), Box<dyn Error>> {
     assert_eq!(None, ime.committed());
     assert_eq!("中國ㄖ", ime.preedit());
     assert_eq!("中國".len() as c_int, ime.confirmed_len());
-    assert_eq!(["人"], ime.items()[..]);
+    assert_eq!(["人", "ㄖ"], ime.items()[..]);
     unsafe { chewing_handle_Enter(ime.ctx) };
     assert_eq!(Some("中國人".to_owned()), ime.committed());
     Ok(())
@@ -235,10 +235,10 @@ fn only_the_first_page_has_the_sentence() -> Result<(), Box<dyn Error>> {
     ime.set(c"chewing.candidates_per_page", 1);
     ime.keys("5eb");
     assert_eq!(["中國人", "中國"], ime.items()[..]);
-    assert_eq!((0, 2, 1), ime.page());
+    assert_eq!((0, 3, 1), ime.page());
     unsafe { chewing_handle_PageDown(ime.ctx) };
     assert_eq!(["中"], ime.items()[..]);
-    assert_eq!((1, 2, 0), ime.page());
+    assert_eq!((1, 3, 0), ime.page());
     assert_eq!(0, ime.highlighted());
     Ok(())
 }
@@ -247,7 +247,7 @@ fn only_the_first_page_has_the_sentence() -> Result<(), Box<dyn Error>> {
 fn index_out_of_range_is_an_empty_string() -> Result<(), Box<dyn Error>> {
     let ime = Ime::instant(CHINA)?;
     ime.keys("5eb");
-    for index in [-1, 3, c_int::MAX] {
+    for index in [-1, 4, c_int::MAX] {
         let text = unsafe { chewing_instant_cand_string_by_index(ime.ctx, index) };
         assert_eq!("", take(text));
     }
