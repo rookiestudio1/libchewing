@@ -30,4 +30,8 @@ pub enum LookupStrategy {
     Standard,
     /// Try to fuzzy match partial syllables using only preffix.
     FuzzyPartialPrefix,
+    /// Match complete syllables, but allow the tone to be omitted.
+    ///
+    /// ㄒㄧ matches ㄒㄧ and ㄒㄧˇ, but not ㄒㄧㄤˇ.
+    OmittedTone,
 }

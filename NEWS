@@ -18,7 +18,8 @@ What's New in libchewing 0.14.0 (unreleased)
     `instant_final_text`, and `finish_entering_syllable` support it. On layouts
     with the standard arrangement, the keys are read as English words as well.
     New API `accepts_english_letters` tells frontends to pass Shift and a letter
-    through. The word list is from SCOWL.
+    through. The word list is from SCOWL. Words that match the typed syllables
+    completely are listed before words that need more bopomofo.
   - capi: new options `chewing.instant_candidates` and
     `chewing.candidates_per_row`, and new `chewing_instant_*` functions that
     expose the content of the instant candidates mode.

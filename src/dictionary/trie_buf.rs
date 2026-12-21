@@ -253,6 +253,18 @@ pub(crate) fn syllable_matches(strategy: LookupStrategy, entry: u16, syl: &Sylla
             }
             Syllable::try_from(entry).map_or(false, |s| s.starts_with(*syl))
         }
+        LookupStrategy::OmittedTone => {
+            if entry == syl.to_u16() {
+                return true;
+            }
+            if entry == 0 || syl.has_tone() {
+                return false;
+            }
+            Syllable::try_from(entry).map_or(false, |mut s| {
+                s.remove_tone();
+                s == *syl
+            })
+        }
     }
 }
 

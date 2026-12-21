@@ -27,6 +27,7 @@ fn convert_with_input(b: &mut criterion::Bencher<'_>, input: &&str) {
     let engine = ChewingEngine {
         word_lattice_builder: LatticeBuilder {
             strategy: LookupStrategy::Standard,
+            prefer_complete: false,
         },
         decoder: Decoder {
             lm: StaticLm::open("build/static_data/static_lm.bin", LoadMode::Lazy)

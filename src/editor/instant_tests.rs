@@ -102,6 +102,90 @@ fn words_go_from_long_to_short_without_duplicates() {
     assert_eq!(texts(&ed).len(), unique.len());
 }
 
+/// 自訂詞的分數比較高，用來模擬比較常用的詞。
+fn first_with_common_word(
+    entries: &[(&str, &str)],
+    common: (&str, &str),
+    completed: &str,
+    pending: &str,
+) -> String {
+    let mut ed = instant_editor(entries, &[common]);
+    fill(&mut ed, completed, pending);
+    texts(&ed)[0].to_owned()
+}
+
+#[test]
+fn complete_word_comes_before_longer_reading() {
+    let entries = [
+        ("分析", "ㄈㄣ ㄒㄧ"),
+        ("分", "ㄈㄣ"),
+        ("西", "ㄒㄧ"),
+        ("享", "ㄒㄧㄤˇ"),
+    ];
+    let mut ed = instant_editor(&entries, &[("分享", "ㄈㄣ ㄒㄧㄤˇ")]);
+    type_keys(&mut ed, "zpvu");
+    assert_eq!("分析", texts(&ed)[0]);
+    assert_eq!("分享", texts(&ed)[1], "還沒打完的詞仍然列出");
+    type_keys(&mut ed, ";");
+    assert_eq!("分享", texts(&ed)[0]);
+}
+
+#[test]
+fn complete_character_comes_before_longer_reading() {
+    let mut ed = instant_editor(&[("西", "ㄒㄧ")], &[("想", "ㄒㄧㄤˇ")]);
+    fill(&mut ed, "", "ㄒㄧ");
+    assert_eq!(vec!["西", "想", "ㄒㄧ"], texts(&ed));
+}
+
+#[test]
+fn omitted_tone_is_still_complete() {
+    let entries = [("洗", "ㄒㄧˇ")];
+    let first = |typed| first_with_common_word(&entries, ("想", "ㄒㄧㄤˇ"), "", typed);
+    assert_eq!("洗", first("ㄒㄧ"));
+    // 已經打了聲調就要相同
+    let entries = [("西", "ㄒㄧ"), ("細", "ㄒㄧˋ")];
+    let ed = &mut instant_editor(&entries, &[]);
+    fill(ed, "ㄒㄧˋ", "");
+    assert_eq!(vec!["細", "ㄒㄧˋ"], texts(ed));
+}
+
+#[test]
+fn single_symbol_syllable_completes_word() {
+    let entries = [("考試", "ㄎㄠˇ ㄕˋ"), ("試", "ㄕˋ")];
+    let common = ("考上", "ㄎㄠˇ ㄕㄤˋ");
+    let first = first_with_common_word(&entries, common, "ㄎㄠ", "ㄕ");
+    assert_eq!("考試", first);
+}
+
+#[test]
+fn single_symbols_do_not_prefer_complete_word() {
+    // 每個音節只打一個符號時，無法分辨 ㄕ、ㄧ 是縮寫還是完整的音節
+    let entries = [("時日", "ㄕˊ ㄖˋ"), ("日", "ㄖˋ")];
+    let first = first_with_common_word(&entries, ("生日", "ㄕㄥ ㄖˋ"), "ㄕ", "ㄖ");
+    assert_eq!("生日", first);
+    let entries = [("一時", "ㄧ ㄕˊ"), ("時", "ㄕˊ")];
+    let first = first_with_common_word(&entries, ("醫生", "ㄧ ㄕㄥ"), "ㄧ", "ㄕ");
+    assert_eq!("醫生", first);
+}
+
+#[test]
+fn incomplete_word_is_predicted_without_complete_one() {
+    let entries = [("今", "ㄐㄧㄣ"), ("提", "ㄊㄧˊ")];
+    let first = first_with_common_word(&entries, ("今天", "ㄐㄧㄣ ㄊㄧㄢ"), "ㄐㄧㄣ", "ㄊㄧ");
+    assert_eq!("今天", first);
+}
+
+#[test]
+fn uncommon_complete_word_is_not_preferred() {
+    let mut ed = instant_editor(&[("西", "ㄒㄧ")], &[("分享", "ㄈㄣ ㄒㄧㄤˇ")]);
+    let rare = ed.shared.string_table.intern("氛息");
+    let reading = syllables("ㄈㄣ ㄒㄧ");
+    let dict = &mut ed.shared.dict.user_dict;
+    dict.insert_with_pref(&reading, rare, UserDict::MIN + 1);
+    fill(&mut ed, "ㄈㄣ", "ㄒㄧ");
+    assert_eq!("分享", texts(&ed)[0]);
+}
+
 #[test]
 fn confirmed_word_is_excluded() {
     let mut ed = instant_editor(CHINA, &[]);

@@ -820,17 +820,18 @@ impl SharedState {
             .collect();
         let previous = self.last_confirmed_word();
         for len in (1..=syllables.len()).rev() {
+            let rank = |found| {
+                let ctx = DecoderCtx {
+                    hist: &self.dict.user_history,
+                };
+                self.decoder.rank(ctx, previous.clone(), found)
+            };
+            // 完整符合的詞優先，其次才是注音還沒打完的詞
+            let complete = self.dict.lookup_complete(&syllables[..len]);
             let found = self
                 .dict
                 .lookup(&syllables[..len], LookupStrategy::FuzzyPartialPrefix);
-            let ranked = self.decoder.rank(
-                DecoderCtx {
-                    hist: &self.dict.user_history,
-                },
-                previous.clone(),
-                found,
-            );
-            for word in ranked {
+            for word in complete.into_iter().chain([found]).flat_map(rank) {
                 let Some(text) = self.string_table.get_text(word.wid) else {
                     continue;
                 };

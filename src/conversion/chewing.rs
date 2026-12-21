@@ -166,6 +166,7 @@ mod tests {
         let dict = test_dictionary(&mut string_table);
         let word_lattice_builder = LatticeBuilder {
             strategy: LookupStrategy::Standard,
+            prefer_complete: false,
         };
         let rule_filter = RuleFilter::new();
         let engine = ChewingEngine {
@@ -226,6 +227,7 @@ mod tests {
         };
         let word_lattice_builder = LatticeBuilder {
             strategy: LookupStrategy::Standard,
+            prefer_complete: false,
         };
         let rule_filter = RuleFilter::new();
         let engine = ChewingEngine {
@@ -292,6 +294,7 @@ mod tests {
         let dict = test_dictionary(&mut string_table);
         let word_lattice_builder = LatticeBuilder {
             strategy: LookupStrategy::Standard,
+            prefer_complete: false,
         };
         let rule_filter = RuleFilter::new();
         let engine = ChewingEngine {
@@ -355,6 +358,7 @@ mod tests {
         let dict = test_dictionary(&mut string_table);
         let word_lattice_builder = LatticeBuilder {
             strategy: LookupStrategy::Standard,
+            prefer_complete: false,
         };
         let rule_filter = RuleFilter::new();
         let engine = ChewingEngine {
@@ -401,6 +405,7 @@ mod tests {
         let dict = test_dictionary(&mut string_table);
         let word_lattice_builder = LatticeBuilder {
             strategy: LookupStrategy::Standard,
+            prefer_complete: false,
         };
         let rule_filter = RuleFilter::new();
         let engine = ChewingEngine {
@@ -463,6 +468,7 @@ mod tests {
         let dict = test_dictionary(&mut string_table);
         let word_lattice_builder = LatticeBuilder {
             strategy: LookupStrategy::Standard,
+            prefer_complete: false,
         };
         let rule_filter = RuleFilter::new();
         let engine = ChewingEngine {
@@ -583,6 +589,7 @@ mod tests {
         let engine = ChewingEngine {
             word_lattice_builder: LatticeBuilder {
                 strategy: LookupStrategy::Standard,
+                prefer_complete: false,
             },
             decoder: Decoder {
                 lm: StaticLm::new(),
@@ -699,6 +706,7 @@ mod tests {
         };
         let word_lattice_builder = LatticeBuilder {
             strategy: LookupStrategy::Standard,
+            prefer_complete: false,
         };
         let rule_filter = RuleFilter::new();
         let engine = ChewingEngine {

@@ -86,6 +86,8 @@ impl Lattice {
 #[derive(Debug, Clone)]
 pub struct LatticeBuilder {
     pub strategy: LookupStrategy,
+    /// Only use words whose syllables are all complete, if there is any common one.
+    pub prefer_complete: bool,
 }
 
 impl LatticeBuilder {
@@ -178,7 +180,12 @@ impl LatticeBuilder {
 
         let span = Span { start, end };
 
-        dict.lookup(&syllables, self.strategy)
+        let complete = self
+            .prefer_complete
+            .then(|| dict.lookup_complete(&syllables))
+            .flatten();
+        complete
+            .unwrap_or_else(|| dict.lookup(&syllables, self.strategy))
             .iter()
             .map(|w| w.to_candidate(span))
             .collect()

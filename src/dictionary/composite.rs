@@ -14,6 +14,9 @@ pub struct CompositeDict {
     pub(crate) user_dict: UserDict,
 }
 
+/// 次要讀音的偏好值。
+const SECONDARY_BOOST: i8 = -1;
+
 /// Result from combined dictionary lookup.
 #[derive(Debug, Clone)]
 pub struct CompositeEntry {
@@ -55,9 +58,27 @@ impl CompositeDict {
         }
     }
 
+    /// 每個音節都完整符合的詞，聲調可以省略。沒有常用的詞時回傳 `None`。
+    ///
+    /// 每個音節都只打一個符號時，無法分辨是縮寫還是完整的音節（例如 ㄕ ㄖ 可以是「生日」，
+    /// ㄧ ㄕ 可以是「醫生」），也回傳 `None`。
+    pub(crate) fn lookup_complete(&self, syllables: &[Syllable]) -> Option<Vec<CompositeEntry>> {
+        let is_single_symbol = |syl: &Syllable| {
+            let parts = [syl.has_initial(), syl.has_medial(), syl.has_rime()];
+            !syl.has_tone() && parts.into_iter().filter(|it| *it).count() == 1
+        };
+        if syllables.iter().all(is_single_symbol) {
+            return None;
+        }
+        let found = self.lookup(syllables, LookupStrategy::OmittedTone);
+        // 罕用詞與使用者刪除過的詞不優先
+        let is_common =
+            |it: &CompositeEntry| it.user_pref.is_none_or(|pref| pref >= SECONDARY_BOOST);
+        found.iter().any(is_common).then_some(found)
+    }
+
     /// Looks up `syllables` from all dictionaries and returns the combined result.
     pub fn lookup(&self, syllables: &[Syllable], strategy: LookupStrategy) -> Vec<CompositeEntry> {
-        const SECONDARY_BOOST: i8 = -1;
         const UNCOMMON_BOOST: i8 = UserDict::MIN + 1;
         const SUPPRESSION: i8 = UserDict::MIN / 2;
         // base value

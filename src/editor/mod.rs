@@ -335,6 +335,7 @@ impl Editor {
 
             let word_lattice_builder = LatticeBuilder {
                 strategy: LookupStrategy::Standard,
+                prefer_complete: false,
             };
             let decoder = Decoder {
                 lm,
@@ -499,7 +500,9 @@ impl Editor {
                 self.cancel_entering_syllable();
             }
         }
-        if self.shared.options.conversion_engine != old.conversion_engine {
+        if self.shared.options.conversion_engine != old.conversion_engine
+            || self.shared.options.instant_candidates != old.instant_candidates
+        {
             let mut rule_filter = RuleFilter::new();
             rule_filter.enable();
             self.shared.conv = match self.shared.options.conversion_engine {
@@ -507,6 +510,7 @@ impl Editor {
                 ConversionEngineKind::ChewingEngine => Box::new(ChewingEngine {
                     word_lattice_builder: LatticeBuilder {
                         strategy: LookupStrategy::Standard,
+                        prefer_complete: false,
                     },
                     decoder: self.shared.decoder.clone(),
                     rule_filter,
@@ -514,6 +518,7 @@ impl Editor {
                 ConversionEngineKind::FuzzyChewingEngine => Box::new(ChewingEngine {
                     word_lattice_builder: LatticeBuilder {
                         strategy: LookupStrategy::FuzzyPartialPrefix,
+                        prefer_complete: self.shared.options.instant_candidates,
                     },
                     decoder: self.shared.decoder.clone(),
                     rule_filter,
@@ -1924,7 +1929,9 @@ impl State for EnteringSyllable {
                 };
                 let key_behavior = match lookup_strategy {
                     LookupStrategy::FuzzyPartialPrefix => shared.syl.fuzzy_key_press(ev),
-                    LookupStrategy::Standard => shared.syl.key_press(ev),
+                    LookupStrategy::Standard | LookupStrategy::OmittedTone => {
+                        shared.syl.key_press(ev)
+                    }
                 };
                 match key_behavior {
                     KeyBehavior::Absorb => self.spin_absorb(),
@@ -2487,6 +2494,7 @@ impl EditorBuilder {
 
         let word_lattice_builder = LatticeBuilder {
             strategy: self.lookup_strategy,
+            prefer_complete: false,
         };
 
         let decoder = Decoder {

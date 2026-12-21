@@ -635,7 +635,7 @@ impl UserHistory {
                 .into_iter()
                 .map(score)
                 .collect(),
-            LookupStrategy::FuzzyPartialPrefix => self
+            LookupStrategy::FuzzyPartialPrefix | LookupStrategy::OmittedTone => self
                 .unigrams
                 .lookup(syllables, strategy)
                 .into_iter()

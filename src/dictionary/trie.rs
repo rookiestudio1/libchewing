@@ -15,7 +15,7 @@ use der::{
 };
 use log::error;
 
-use super::{Entries, LookupStrategy, Phrase};
+use super::{Entries, LookupStrategy, Phrase, trie_buf::syllable_matches};
 use crate::zhuyin::Syllable;
 
 const DICT_FORMAT_VERSION: u8 = 0;
@@ -247,20 +247,6 @@ impl Trie {
             return vec![];
         }
 
-        let search_predicate = match strategy {
-            LookupStrategy::Standard => |n: u16, syl: &Syllable| n == syl.to_u16(),
-            LookupStrategy::FuzzyPartialPrefix => |n: u16, syl: &Syllable| {
-                if n == 0 {
-                    return false;
-                }
-                if let Ok(syllable) = Syllable::try_from(n) {
-                    syllable.starts_with(*syl)
-                } else {
-                    false
-                }
-            },
-        };
-
         // Perform a BFS search to find all leaf nodes
         let mut threads: VecDeque<TrieNodeView<'_>> = VecDeque::new();
         threads.push_back(root);
@@ -273,7 +259,7 @@ impl Trie {
                     .chunks_exact(TrieNodeView::SIZE)
                     .map(TrieNodeView);
                 for n in child_nodes {
-                    if search_predicate(n.syllable(), syl) {
+                    if syllable_matches(strategy, n.syllable(), syl) {
                         threads.push_back(n);
                     }
                 }

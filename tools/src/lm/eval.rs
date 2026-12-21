@@ -34,6 +34,7 @@ pub(crate) fn eval(search_path: &str, model_bin: &str, alpha: f64, verbose: bool
 
     let lattice_builder = LatticeBuilder {
         strategy: LookupStrategy::Standard,
+        prefer_complete: false,
     };
     let decoder = Decoder { lm, lambda: alpha };
 
