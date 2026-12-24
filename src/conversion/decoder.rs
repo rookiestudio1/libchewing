@@ -1,6 +1,9 @@
 //! Decode WordLattice to ranked hypotheses
 
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeSet, BinaryHeap},
+    iter,
+};
 
 use crate::{
     conversion::{
@@ -100,17 +103,26 @@ impl Decoder {
         &self,
         ctx: DecoderCtx<'_>,
         prevs: Vec<CompositeEntry>,
+        nexts: Vec<CompositeEntry>,
         candidates: Vec<CompositeEntry>,
     ) -> Vec<CompositeEntry> {
+        let unknown = CompositeEntry {
+            wid: WordId::UNKNOWN,
+            ..Default::default()
+        };
         let span = Span::default();
-        let mut ranked = Vec::with_capacity(prevs.len() * candidates.len());
+        let mut ranked = Vec::with_capacity(prevs.len() * nexts.len() * candidates.len());
         for cand in &candidates {
-            for prev in &prevs {
-                let cost = self.rank_cost(ctx, &prev.to_candidate(span), &cand.to_candidate(span));
-                ranked.push((OrderedF64(cost), cand));
+            let cand_cand = &cand.to_candidate(span);
+            for prev in prevs.iter().chain(iter::once(&unknown)) {
+                let prev_cand = &prev.to_candidate(span);
+                for next in nexts.iter().chain(iter::once(&unknown)) {
+                    let next_cand = &next.to_candidate(span);
+                    let cost = self.rank_cost(ctx, prev_cand, cand_cand)
+                        + self.rank_cost(ctx, cand_cand, next_cand);
+                    ranked.push((OrderedF64(cost), cand));
+                }
             }
-            let cost = self.rank_cost(ctx, &Candidate::beginning(), &cand.to_candidate(span));
-            ranked.push((OrderedF64(cost), cand));
         }
         let mut seen = BTreeSet::new();
         ranked.sort_by_key(|(cost, _)| *cost);
@@ -139,7 +151,7 @@ impl Decoder {
     fn rank_cost(&self, ctx: DecoderCtx<'_>, w1: &Candidate, w2: &Candidate) -> f64 {
         let cost = self.lm_cost(ctx, w1, w2);
         let bonus = if w2.corr.has_left(w1.wid) || w1.corr.has_right(w2.wid) {
-            EXACT_BONUS.max(cost)
+            (EXACT_BONUS * word_len(w2)).max(cost)
         } else {
             global_bonus(w2, cost)
         };
@@ -173,14 +185,20 @@ impl Decoder {
             None => 0,
         };
         let manual_gain = raw_user_pref as f64 / 100.0;
-        MANUAL_BOOST_FACTOR * manual_gain
+        MANUAL_BOOST_FACTOR * word_len(w2) * manual_gain
     }
+}
+
+/// 詞的音節數，加分依此放大，長詞才不會輸給多個短詞的加分總和。
+#[inline]
+fn word_len(word: &Candidate) -> f64 {
+    word.src.len().max(1) as f64
 }
 
 #[inline]
 fn global_bonus(w2: &Candidate, cost: f64) -> f64 {
     if w2.corr.global {
-        GLOBAL_BONUS.max(cost)
+        (GLOBAL_BONUS * word_len(w2)).max(cost)
     } else {
         0.0
     }
@@ -200,7 +218,8 @@ fn exact_bonus(
     out_cost: f64,
 ) -> f64 {
     if prev.corr.matches(prev_prev, next) {
-        EXACT_BONUS.max(in_cost) + EXACT_BONUS.max(out_cost)
+        let bonus = EXACT_BONUS * word_len(prev);
+        bonus.max(in_cost) + bonus.max(out_cost)
     } else {
         0.0
     }
@@ -230,12 +249,12 @@ fn log10_sum_exp(a: f64, b: f64) -> f64 {
     hi + (1.0 + 10f64.powf(lo - hi)).log10()
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct KEntry {
-    cost: f64,
+    cost: OrderedF64,
     tid: usize,
     /// 進入這個詞那條邊的成本，供 exact 更正加分使用。
-    in_cost: f64,
+    in_cost: OrderedF64,
 }
 
 /// k-best Viterbi over the state space `(position, last surface)`.
@@ -258,15 +277,18 @@ where
 
     let mut trails: Vec<(usize, &Edge)> = vec![];
     // layers[p]: up to k-best (cost, tid) prefixes ending at p with a surface.
-    let mut layers: Vec<Vec<(Candidate, Vec<KEntry>)>> = vec![vec![]; len + 1];
+    let mut layers: Vec<Vec<(Candidate, BinaryHeap<KEntry>)>> = vec![vec![]; len + 1];
 
     let beg = Edge::beginning();
     trails.push((0, &beg));
-    layers[0].push((Candidate::beginning(), vec![KEntry {
-            cost: 0.0,
+    layers[0].push((
+        Candidate::beginning(),
+        BinaryHeap::from([KEntry {
+            cost: OrderedF64(0.0),
             tid: 0,
-            in_cost: 0.0,
-        }]));
+            in_cost: OrderedF64(0.0),
+        }]),
+    ));
 
     for p in 0..len {
         let layer = std::mem::take(&mut layers[p]);
@@ -276,12 +298,12 @@ where
                 let keep_list = get_keep_list(&mut layers[e.end as usize], &e.cand);
                 for ent in &entries {
                     let bonus = word_before(&trails, ent.tid).map_or(0.0, |pp| {
-                        exact_bonus(pp, &prev, e.cand.wid, ent.in_cost, cost)
+                        exact_bonus(pp, &prev, e.cand.wid, ent.in_cost.0, cost)
                     });
                     insert_keep_k(
                         keep_list,
-                        ent.cost + cost - bonus,
-                        cost,
+                        OrderedF64(ent.cost.0 + cost - bonus),
+                        OrderedF64(cost),
                         ent.tid,
                         e,
                         &mut trails,
@@ -292,50 +314,59 @@ where
         }
     }
 
-    // 句尾：最後一個詞的右鄰詞是 <EOS>
+    let end = Candidate::end();
     let mut finals: Vec<KEntry> = layers[len]
         .iter()
         .flat_map(|(last, es)| {
+            // Close the path with EOS.
+            // NB: Only do this if the lattice is one word long. User
+            // has reported that for longer sentence it produces unexpected selection.
+            let end_cost = if len < 2 && last.wid != WordId::BOS {
+                cost_fn(last, &end)
+            } else {
+                0.0
+            };
             let trails = &trails;
             es.iter().map(move |ent| {
-                // 句尾沒有離開的邊，離開成本以 0 計
-                let bonus = word_before(trails, ent.tid)
-                    .map_or(0.0, |pp| exact_bonus(pp, last, WordId::EOS, ent.in_cost, 0.0));
+                // 句尾的右鄰詞是 <EOS>；沒有計算離開的邊時，離開成本以 0 計
+                let bonus = word_before(trails, ent.tid).map_or(0.0, |pp| {
+                    exact_bonus(pp, last, WordId::EOS, ent.in_cost.0, end_cost)
+                });
                 KEntry {
-                    cost: ent.cost - bonus,
+                    cost: OrderedF64(ent.cost.0 + end_cost - bonus),
                     ..*ent
                 }
             })
         })
         .collect();
-    finals.sort_by_key(|e| OrderedF64(e.cost));
+    finals.sort_by_key(|e| e.cost);
     finals
         .into_iter()
         .take(keep)
         .map(|e| Hypothesis {
             candidates: reconstruct(&trails, e.tid),
-            cost: e.cost,
+            cost: e.cost.0,
         })
         .collect()
 }
 
 fn get_keep_list<'a>(
-    layer: &'a mut Vec<(Candidate, Vec<KEntry>)>,
+    layer: &'a mut Vec<(Candidate, BinaryHeap<KEntry>)>,
     surface: &Candidate,
-) -> &'a mut Vec<KEntry> {
+) -> &'a mut BinaryHeap<KEntry> {
     if let Some(i) = layer.iter().position(|(s, _)| s.wid == surface.wid) {
         &mut layer[i].1
     } else {
-        layer.push((surface.clone(), vec![]));
+        layer.push((surface.clone(), BinaryHeap::new()));
         let last = layer.len() - 1;
         &mut layer[last].1
     }
 }
 
 fn insert_keep_k<'e>(
-    keep_list: &mut Vec<KEntry>,
-    cost: f64,
-    in_cost: f64,
+    keep_list: &mut BinaryHeap<KEntry>,
+    cost: OrderedF64,
+    in_cost: OrderedF64,
     parent_tid: usize,
     e: &'e Edge,
     trails: &mut Vec<(usize, &'e Edge)>,
@@ -344,17 +375,15 @@ fn insert_keep_k<'e>(
     if keep == 0 {
         return;
     }
-    if keep_list.len() == keep && keep_list[keep - 1].cost <= cost {
-        return;
-    }
-    let pos = keep_list.partition_point(|x| x.cost < cost);
-    if pos == keep {
+    if keep_list.len() == keep && keep_list.peek().is_some_and(|k| k.cost <= cost) {
         return;
     }
     let tid = trails.len();
     trails.push((parent_tid, e));
-    keep_list.insert(pos, KEntry { cost, tid, in_cost });
-    keep_list.truncate(keep);
+    keep_list.push(KEntry { cost, tid, in_cost });
+    while keep_list.len() > keep {
+        keep_list.pop();
+    }
 }
 
 fn reconstruct(trails: &[(usize, &Edge)], tid: usize) -> Vec<Candidate> {
@@ -417,10 +446,11 @@ mod test {
             lambda: Decoder::LAMBDA,
         };
         let hist = UserHistory::new();
-        // 選字清單只看左鄰：前一個詞是「看」時，曾在「看」後面被選過的字要排第一
+        // 前一個詞是「看」時，曾在「看」後面被選過的字要排第一
         let ranked = decoder.rank(
             DecoderCtx { hist: &hist },
             vec![entry(kan, CorrectionMarks::default())],
+            vec![],
             vec![
                 entry(yi, CorrectionMarks::default()),
                 entry(yi2, marked),
@@ -459,6 +489,7 @@ mod test {
         let ranked = decoder.rank(
             DecoderCtx { hist: &hist },
             vec![entry(yi, prev_marked)],
+            vec![],
             vec![
                 entry(xia, CorrectionMarks::default()),
                 entry(xia2, CorrectionMarks::default()),
@@ -468,8 +499,12 @@ mod test {
         assert_eq!(xia2, ranked[0].wid);
     }
 
-    fn simple_cost(_c1: &Candidate, _c2: &Candidate) -> f64 {
-        1.0
+    fn simple_cost(_c1: &Candidate, c2: &Candidate) -> f64 {
+        if c2.wid == WordId::BOS || c2.wid == WordId::EOS {
+            0.0
+        } else {
+            1.0
+        }
     }
 
     #[test]
@@ -504,7 +539,11 @@ mod test {
     }
 
     fn multiple_cost(_c1: &Candidate, c2: &Candidate) -> f64 {
-        c2.wid.0 as f64
+        if c2.wid == WordId::BOS || c2.wid == WordId::EOS {
+            0.0
+        } else {
+            c2.wid.0 as f64
+        }
     }
 
     #[test]

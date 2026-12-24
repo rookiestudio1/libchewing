@@ -367,6 +367,7 @@ pub unsafe extern "C" fn chewing_config_has_option(
             | "chewing.esc_clear_all_buffer"
             | "chewing.keyboard_type"
             | "chewing.auto_commit_threshold"
+            | "chewing.auto_commit_symbols"
             | "chewing.phrase_choice_rearward"
             | "chewing.selection_keys"
             | "chewing.character_form"
@@ -422,6 +423,7 @@ pub unsafe extern "C" fn chewing_config_get_int(
         "chewing.easy_symbol_input" => option.easy_symbol_input as c_int,
         "chewing.esc_clear_all_buffer" => option.esc_clear_all_buffer as c_int,
         "chewing.auto_commit_threshold" => option.auto_commit_threshold as c_int,
+        "chewing.auto_commit_symbols" => option.auto_commit_symbols as c_int,
         "chewing.phrase_choice_rearward" => option.phrase_choice_rearward as c_int,
         "chewing.character_form" => match option.character_form {
             CharacterForm::Halfwidth => HALFSHAPE_MODE,
@@ -527,6 +529,10 @@ pub unsafe extern "C" fn chewing_config_set_int(
                 return ERROR;
             }
             options.auto_commit_threshold = value as usize;
+        }
+        "chewing.auto_commit_symbols" => {
+            ensure_bool!(value);
+            options.auto_commit_symbols = value > 0;
         }
         "chewing.phrase_choice_rearward" => {
             ensure_bool!(value);
@@ -2880,6 +2886,7 @@ pub unsafe extern "C" fn chewing_interval_Enumerate(ctx: *mut ChewingContext) {
     let intervals = ctx
         .editor
         .intervals()
+        .into_iter()
         .filter(|it| is_phrase(it))
         .collect::<Vec<_>>();
     ctx.interval_iter =

@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     conversion::{Composition, ConvertCtx, DecoderCtx, Selection, SelectionKind, Symbol},
-    dictionary::{CompositeEntry, LookupStrategy},
+    dictionary::{CompositeEntry, LookupStrategy, WordId},
     input::{KeyState, KeyboardEvent, keysym::*},
     user::corrections::CorrectionMarks,
     zhuyin::{Bopomofo, Syllable, SyllableVec},
@@ -824,7 +824,7 @@ impl SharedState {
                 let ctx = DecoderCtx {
                     hist: &self.dict.user_history,
                 };
-                self.decoder.rank(ctx, previous.clone(), found)
+                self.decoder.rank(ctx, previous.clone(), vec![], found)
             };
             // 完整符合的詞優先，其次才是注音還沒打完的詞
             let complete = self.dict.lookup_complete(&syllables[..len]);
@@ -850,8 +850,14 @@ impl SharedState {
         }
         entries
     }
-    /// 最後確認的詞，作為排序的前文。
+    /// 最後確認的詞，作為排序的前文。還沒有確認任何詞時是句首。
     fn last_confirmed_word(&self) -> Vec<CompositeEntry> {
+        if self.instant.confirmed.is_empty() {
+            return vec![CompositeEntry {
+                wid: WordId::BOS,
+                ..Default::default()
+            }];
+        }
         self.instant
             .confirmed
             .last()

@@ -1040,7 +1040,7 @@ fn random_keys_keep_invariants() {
                     "{at}：輸入的內容消失了\n之前 {before:?}\n之後 {after:?}"
                 );
             }
-            assert_eq!(ed.len(), ed.shared.com.cursor(), "{at}");
+            assert_eq!(ed.shared.com.len(), ed.shared.com.cursor(), "{at}");
         }
     }
 }
