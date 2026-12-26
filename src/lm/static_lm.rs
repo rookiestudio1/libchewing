@@ -260,7 +260,7 @@ impl StaticLm {
     }
 
     const USER_FLOOR: f64 = -4.5;
-    const UNIGRAM_FLOOR: f64 = -10.0;
+    pub(crate) const UNIGRAM_FLOOR: f64 = -10.0;
 
     /// Gets the unigram log10 probability from the language model.
     pub fn unigram(&self, wid: WordId) -> f64 {
@@ -289,6 +289,52 @@ impl StaticLm {
             return f64::NEG_INFINITY;
         }
         self.get(wid1.0, wid2.0).unwrap_or(f64::NEG_INFINITY)
+    }
+
+    /// Lists the words that follow `wid` with their bigram log10 probability.
+    ///
+    /// The words are in the order of their id. Word pairs that are not in the
+    /// language model are not listed.
+    pub fn following(&self, wid: WordId) -> Vec<(WordId, f64)> {
+        let inner = &self.inner;
+        let row = wid.0 as usize;
+        let range = |index: &[u32]| {
+            let start = *index.get(row)? as usize;
+            let end = *index.get(row + 1)? as usize;
+            Some(start..end)
+        };
+        if wid.orig() != WordOrig::Static {
+            return vec![];
+        }
+        let Some(entries) = range(&inner.row_index) else {
+            return vec![];
+        };
+        let values = &inner.values[entries.clone()];
+        let probs = values.iter().map(|&q| inner.bigram_cb.unquantize(q));
+        match &inner.cols {
+            ColStorage::Decoded(cols) => {
+                let cols = cols[entries].iter().map(|&col| WordId(col));
+                cols.zip(probs).collect()
+            }
+            ColStorage::Varint {
+                row_byte_offsets,
+                col_deltas,
+            } => {
+                let Some(bytes) = range(row_byte_offsets) else {
+                    return vec![];
+                };
+                let (mut offset, mut col) = (bytes.start, 0u32);
+                let cols = std::iter::from_fn(|| {
+                    (offset < bytes.end).then(|| {
+                        let (delta, consumed) = decode_varint(col_deltas, offset);
+                        offset += consumed;
+                        col = col.wrapping_add(delta);
+                        WordId(col)
+                    })
+                });
+                cols.zip(probs).collect()
+            }
+        }
     }
 
     /// Eager lookup: binary search on decoded `&[u32]` columns.
@@ -817,6 +863,29 @@ mod test {
         assert_eq!(None, lm.get(2, 1));
         assert_eq!(None, lm.get(0, 3));
         assert_eq!(None, lm.get(5, 0));
+    }
+
+    #[test]
+    fn following_lists_the_whole_row() {
+        for mode in [LoadMode::Eager, LoadMode::Lazy] {
+            let lm = roundtrip(mode);
+            for (row, cols) in [(0, vec![]), (1, vec![1]), (2, vec![2]), (3, vec![1, 2])] {
+                let row = WordId(row);
+                let want: Vec<_> = cols
+                    .into_iter()
+                    .map(|col| (WordId(col), lm.bigram(row, WordId(col))))
+                    .collect();
+                assert_eq!(want, lm.following(row), "{mode:?} {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn following_unknown_word_is_empty() {
+        for mode in [LoadMode::Eager, LoadMode::Lazy] {
+            assert!(roundtrip(mode).following(WordId(u32::MAX - 10)).is_empty());
+        }
+        assert!(StaticLm::new().following(WordId(0)).is_empty());
     }
 
     #[test]
