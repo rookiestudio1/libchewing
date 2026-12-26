@@ -11,6 +11,7 @@ use std::{
     ops::Deref,
     ops::Range,
     path::PathBuf,
+    sync::OnceLock,
 };
 
 use bstr::ByteSlice;
@@ -22,6 +23,7 @@ use self::{
     composition_editor::CompositionEditor,
     instant::InstantState,
     keybind::Prefix,
+    predict::PrefixIndex,
     selection::{phrase::PhraseSelector, symbol::SpecialSymbolSelector},
     zhuyin_layout::{KeyBehavior, Standard, SyllableEditor},
 };
@@ -56,6 +58,7 @@ mod instant_english;
 #[cfg(test)]
 mod instant_tests;
 pub mod keybind;
+mod predict;
 mod selection;
 #[cfg(test)]
 mod testing;
@@ -229,6 +232,8 @@ pub(crate) struct SharedState {
     string_table: StringTable,
     dict: CompositeDict,
     decoder: Decoder,
+    /// 第一次預測時才建立。
+    prefix_index: OnceLock<PrefixIndex>,
     abbr: AbbrevTable,
     keybindings: Vec<Keybinding>,
     sym_sel: SymbolSelector,
@@ -397,6 +402,7 @@ impl Editor {
                 string_table,
                 dict,
                 decoder,
+                prefix_index: OnceLock::new(),
                 abbr,
                 keybindings: Self::keybindings_default(),
                 sym_sel,
@@ -718,6 +724,20 @@ impl Editor {
             .instant_active()
             .then(|| self.shared.instant_final_text())
             .flatten()
+    }
+    /// 預測接在 `context` 之後的字詞，由最可能的開始，最多 `limit` 個。
+    ///
+    /// 只看 `context` 結尾連續的漢字。這是單純的查詢，與目前的組字內容無關，也不改變編輯器的狀態。
+    pub fn predict_next(&self, context: &str, limit: usize) -> Vec<String> {
+        let words = &self.shared.string_table;
+        let lm = &self.shared.decoder.lm;
+        let index = &self.shared.prefix_index;
+        let source = predict::Source {
+            words,
+            lm,
+            index: index.get_or_init(|| PrefixIndex::new(words, lm)),
+        };
+        source.predict(context, limit)
     }
     /// TODO: doc, rename this to `render`?
     pub fn display(&self) -> String {
