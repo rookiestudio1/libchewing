@@ -13,6 +13,24 @@ const LOOK_BACK: usize = 3;
 /// 到處都能接的字，排在其他結果之後。
 const PARTICLES: &str = "的了是在和與及也就都而但或於之吧嗎呢啊嘛呀";
 
+/// 語言模型只有漢字，句尾的標點以規則決定：（結尾, 依序列出的標點）。
+const PUNCTUATION: &[(&[&str], &[&str])] = &[
+    (
+        &["嗎", "呢", "為什麼", "怎麼辦", "什麼", "誰", "哪裡", "多少"],
+        &["？"],
+    ),
+    (&["吧"], &["。", "？"]),
+    (&["啊", "呀", "啦", "喔", "耶"], &["！"]),
+];
+
+/// `context` 的結尾像是一句話結束時，接下來可能的標點。
+fn punctuation(context: &str) -> &'static [&'static str] {
+    PUNCTUATION
+        .iter()
+        .find(|(endings, _)| endings.iter().any(|ending| context.ends_with(ending)))
+        .map_or(&[], |(_, marks)| marks)
+}
+
 fn is_han(ch: char) -> bool {
     matches!(ch, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}')
 }
@@ -75,7 +93,7 @@ struct Score {
 type Scores<'a> = HashMap<&'a str, Score>;
 
 impl<'a> Source<'a> {
-    /// 接在 `context` 之後的字詞，最多 `limit` 個。
+    /// 接在 `context` 之後的標點與字詞，標點在前，最多 `limit` 個。
     pub(super) fn predict(&self, context: &str, limit: usize) -> Vec<String> {
         let mut starts: Vec<usize> = context
             .char_indices()
@@ -104,7 +122,8 @@ impl<'a> Source<'a> {
                 }
             }
         }
-        let all = found.into_iter().chain(particles);
+        let marks = punctuation(context).iter().copied();
+        let all = marks.chain(found).chain(particles);
         all.take(limit).map(str::to_owned).collect()
     }
 
@@ -198,6 +217,8 @@ mod tests {
             ("的", -1.5),
             ("版本", -4.0),
             ("了", -2.0),
+            ("什麼", -3.0),
+            ("人", -3.0),
         ];
         let bigrams = [
             ("吃", "晚餐", -2.1),
@@ -206,6 +227,8 @@ mod tests {
             ("位元", "組", -1.1),
             ("位元", "版本", -1.6),
             ("晚", "了", -0.9),
+            ("什麼", "人", -1.5),
+            ("什麼", "的", -1.0),
         ];
         let mut words = StringTableBuilder::new();
         for (word, _) in unigrams {
@@ -263,6 +286,36 @@ mod tests {
         let ed = editor();
         assert_eq!(ed.predict_next("吃晚", 5), ed.predict_next("位元，吃晚", 5));
         assert_eq!(ed.predict_next("晚", 5), ed.predict_next("吃，晚", 5));
+    }
+
+    #[test]
+    fn punctuation_after_sentence_ending() {
+        let ed = editor();
+        for context in [
+            "是嗎",
+            "你呢",
+            "為什麼",
+            "怎麼辦",
+            "什麼",
+            "是誰",
+            "在哪裡",
+            "多少",
+        ] {
+            assert_eq!(["？"], *ed.predict_next(context, 1), "{context}");
+        }
+        assert_eq!(["。", "？"], *ed.predict_next("走吧", 5));
+        for context in ["好啊", "對呀", "好啦", "好喔", "好耶"] {
+            assert_eq!(["！"], *ed.predict_next(context, 5), "{context}");
+        }
+        assert_eq!(["。"], *ed.predict_next("走吧", 1));
+        assert!(ed.predict_next("走吧", 0).is_empty());
+        assert!(ed.predict_next("是嗎？", 5).is_empty());
+    }
+
+    #[test]
+    fn punctuation_goes_before_words() {
+        assert_eq!(["？", "人", "的"], *editor().predict_next("什麼", 5));
+        assert_eq!(["？", "人"], *editor().predict_next("什麼", 2));
     }
 
     #[test]

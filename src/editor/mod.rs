@@ -728,7 +728,7 @@ impl Editor {
             .then(|| self.shared.instant_final_text())
             .flatten()
     }
-    /// 預測接在 `context` 之後的字詞，由最可能的開始，最多 `limit` 個。
+    /// 預測接在 `context` 之後的標點與字詞，標點在前，字詞由最可能的開始，最多 `limit` 個。
     ///
     /// 只看 `context` 結尾連續的漢字。這是單純的查詢，與目前的組字內容無關，也不改變編輯器的狀態。
     pub fn predict_next(&self, context: &str, limit: usize) -> Vec<String> {

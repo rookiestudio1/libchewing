@@ -1901,7 +1901,7 @@ char *chewing_instant_final_String(const struct ChewingContext *ctx);
  * 取得接在 `context` 之後可能的字詞，最多 `limit` 個，由可能性高到低以換行字元分隔。
  *
  * `context` 是已經送出的正體文字，以 UTF-8 編碼，只使用結尾連續的漢字。
- * 結果只含漢字，`context` 無效或沒有結果時為空字串。這個函式不改變輸入狀態。
+ * 結果為漢字或一個標點，`context` 無效或沒有結果時為空字串。這個函式不改變輸入狀態。
  *
  * 回傳的字串要用 [chewing_free][super::setup::chewing_free] 釋放。
  *
