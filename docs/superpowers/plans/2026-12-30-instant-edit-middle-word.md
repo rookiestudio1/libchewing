@@ -15,7 +15,7 @@ Windows 前端只需要把 Ctrl+← → 留給編輯器。
 ## Global Constraints
 
 - 沒按 Ctrl+← → 時，候選、排序與按鍵行為不可有任何改變；現有測試不修改就全部通過。
-- 目前的字以全形的 `【】` 標示在第 0 筆（整句）上。不修改 `InstantView` 的欄位、C API 與候選視窗。
+- 目前的字以半形的 `[]` 標示在第 0 筆（整句）上。不修改 `InstantView` 的欄位、C API 與候選視窗。
 - 不寫入自訂詞、使用者歷史或英文字紀錄。
 - 註解用繁體中文，用詞採台灣用語；沿用 repo 現有的 rustfmt 格式。
 - 不可編譯 Debug 版，不可執行 `cargo clean`。編譯與測試在 PowerShell 執行，並在同一次指令最前面加上：
@@ -77,20 +77,20 @@ fn ctrl(ed: &mut Editor, ksym: Keysym, n: usize) -> EditorKeyBehavior
 - [ ] **Step 1: 寫失敗的測試**
 
   - `ctrl_left_moves_one_character`：`city()` 後 Ctrl+← 依序按 1～6 次，`items[0]` 為
-    `哪個城市造【成】`、`哪個城市【造】成`、`哪個城【市】造成`、`哪個【城】市造成`、`哪【個】城市造成`、`【哪】個城市造成`；
+    `哪個城市造[成]`、`哪個城市[造]成`、`哪個城[市]造成`、`哪個[城]市造成`、`哪[個]城市造成`、`[哪]個城市造成`；
     第 7 次仍為最後一個。每次 `has_sentence` 為真，`highlighted` 為 1，`preedit` 與修改前相同，回傳 `Absorb`。
   - `lists_words_starting_at_the_character`：按 4 次後，`items` 含 `程式`、`城市`、`城`、`成`，
     不含 `哪個`、`造成` 與注音原文，兩個字的排在一個字的前面。
-  - `ctrl_right_moves_back_and_leaves`：按 2 次 ←、1 次 → 得 `哪個城市造【成】`；再按 → 後 `view` 等於修改前的 `view`。
+  - `ctrl_right_moves_back_and_leaves`：按 2 次 ←、1 次 → 得 `哪個城市造[成]`；再按 → 後 `view` 等於修改前的 `view`。
     不在修改中時按 →，`view` 不變。
   - `escape_and_backspace_only_cancel`：各在按 4 次 ← 後按下，`view` 等於修改前的 `view`。`SYM_TAB`、`SYM_DELETE` 也相同。
-  - `typing_leaves_editing_first`：按 4 次 ← 後輸入 `s8`，`items[0]` 不含 `【`，`preedit` 結尾為 `ㄔㄥˊ ㄋㄚ`。
+  - `typing_leaves_editing_first`：按 4 次 ← 後輸入 `s8`，`items[0]` 不含 `[`，`preedit` 結尾為 `ㄔㄥˊ ㄋㄚ`。
   - `modifier_keys_keep_editing`：修改中按 `SYM_LEFTSHIFT`、`SYM_RIGHTSHIFT`、`SYM_LEFTCTRL`、`SYM_RIGHTCTRL`、`SYM_LEFTALT`、`SYM_RIGHTALT`，`view` 不變。
   - `unchanged_options_keep_editing`：修改中呼叫 `ed.set_editor_options(|_| {})`，`view` 不變。
   - `final_text_has_no_mark`：修改中 `instant_final_text()` 為 `Some("哪個城市造成")`；`commit()` 後 `display_commit()` 相同。
-  - `skips_punctuation`：在「哪個，城市」（中間以 `ed.shared.insert_grapheme("，")` 加入）按 3 次 ←，得 `哪【個】，城市`。
+  - `skips_punctuation`：在「哪個，城市」（中間以 `ed.shared.insert_grapheme("，")` 加入）按 3 次 ←，得 `哪[個]，城市`。
   - `nothing_to_edit`：空白時 Ctrl+← 回傳 `Ignore`；只有標點、只有已確認的詞時回傳 `Absorb`，`view` 不變。
-  - `confirmed_words_are_not_edited`：先確認 `哪個`，按 10 次 ←，停在 `【城】市造成`。
+  - `confirmed_words_are_not_edited`：先確認 `哪個`，按 10 次 ←，停在 `[城]市造成`。
   - `pending_syllable_can_be_edited`：輸入 `s83ek4t/`，按 1 次 ←，標記在最後一個字，候選含 `城`，未完成的音節仍在（`entering_syllable()`）。
 
 - [ ] **Step 2: 執行並確認失敗**
@@ -110,7 +110,7 @@ fn ctrl(ed: &mut Editor, ksym: Keysym, n: usize) -> EditorKeyBehavior
 
 - [ ] **Step 5: 計算修改中的候選**
 
-  - 第 0 筆：顯示中的整句，在 `at` 的字外加 `【】`。包含 `at` 的詞若字數與音節數不同（縮寫展開），標記整個詞。
+  - 第 0 筆：顯示中的整句，在 `at` 的字外加 `[]`。包含 `at` 的詞若字數與音節數不同（縮寫展開），標記整個詞。
   - 其餘：`words_from` 查從 `at` 起連續的音節（最多 `SyllableVec::MAX_LEN` 個），去除重複文字。
     前文為緊接在 `at` 之前的詞；`at` 在詞中間時用前一個字；前面是標點時沒有前文；`at` 等於 `from` 時用 `last_confirmed_word()`。
   - 反白為 1；沒有任何詞時為 0。
@@ -141,9 +141,9 @@ fn ctrl(ed: &mut Editor, ksym: Keysym, n: usize) -> EditorKeyBehavior
     `items[0]` 為 `哪個程式造成`，`highlighted` 為 0，`confirmed_len` 為 0，`preedit` 不變。再按 Enter 回傳 `Commit`，`display_commit()` 為 `哪個程式造成`。
   - `enter_on_the_sentence_changes_nothing`：修改中按 Home 再按 Enter，`view` 等於修改前的 `view`。
   - `replaced_word_stays_while_typing`：換成 `程式` 後輸入 `g4`，`items[0]` 以 `哪個程式` 開頭且共 7 個字。
-  - `replacing_from_inside_a_word_keeps_the_rest`：在 `【市】`（3 次 ←）選 `是`，得 `哪個城是造成`。
-  - `replaces_two_places`：先換 `程式`，再把 `個` 之前的 `哪個` 保持不動，於 `【造】`（2 次 ←）選 `造`，得 `哪個程式造成`；
-    接著把 `【程】`（4 次 ←）換成 `城市`，得 `哪個城市造成`。
+  - `replacing_from_inside_a_word_keeps_the_rest`：在 `[市]`（3 次 ←）選 `是`，得 `哪個城是造成`。
+  - `replaces_two_places`：先換 `程式`，再把 `個` 之前的 `哪個` 保持不動，於 `[造]`（2 次 ←）選 `造`，得 `哪個程式造成`；
+    接著把 `[程]`（4 次 ←）換成 `城市`，得 `哪個城市造成`。
   - `other_words_do_not_change`：以自訂詞讓「城市造」這類較長的詞存在（`("成事造", "ㄔㄥˊ ㄕˋ ㄗㄠˋ")`），
     換成 `程式` 後，前面的 `哪個` 與選定的 `程式` 的文字不變。
   - `replacing_pending_syllable_finishes_it`：輸入 `s83ek4t/`，按 1 次 ←，選 `成`，得 `哪個成`，`entering_syllable()` 為假。
@@ -196,11 +196,11 @@ fn ctrl(ed: &mut Editor, ksym: Keysym, n: usize) -> EditorKeyBehavior
 
 - [ ] **Step 1: 寫失敗的測試**（使用 `english_editor` 與 `SENTENCE`，另加同音詞 `("金天", "ㄐㄧㄣ ㄊㄧㄢ")`，`今天` 放在自訂詞）
 
-  - `edits_chinese_beside_english`：依 `english_inside_a_sentence` 的輸入方式打出含 `今天` 與英文字的句子，移到 `【今】`，選 `金天`；
+  - `edits_chinese_beside_english`：依 `english_inside_a_sentence` 的輸入方式打出含 `今天` 與英文字的句子，移到 `[今]`，選 `金天`；
     整句只有 `今天` 變成 `金天`，英文字與其他詞不變，Enter 送出的文字等於 `items[0]`。
   - `skips_english_words`：連續按 Ctrl+← 時，標記不曾落在英文字上。
   - `typing_english_after_replacing_keeps_the_word`：只打 `今天` 並換成 `金天`，再打空白鍵與 `google`；`items[0]` 以 `金天` 開頭並含 `Google`。
-  - `replaced_word_never_becomes_english`：用 `[("日子", "ㄖˋ ㄗ˙")]`，輸入 `by`，移到 `【日】` 選 `日子`，再輸入 `e`；`items[0]` 以 `日子` 開頭。
+  - `replaced_word_never_becomes_english`：用 `[("日子", "ㄖˋ ㄗ˙")]`，輸入 `by`，移到 `[日]` 選 `日子`，再輸入 `e`；`items[0]` 以 `日子` 開頭。
 
 - [ ] **Step 2: 執行並確認失敗**
 

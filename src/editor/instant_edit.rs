@@ -236,11 +236,11 @@ fn marked_sentence(sentence: &Entry, at: usize) -> Entry {
         if !span.contains(&at) {
             out.push_str(text);
         } else if chars.len() != span.len() {
-            out.push_str(&format!("【{text}】"));
+            out.push_str(&format!("[{text}]"));
         } else {
             for (i, ch) in (span.start..).zip(chars) {
                 if i == at {
-                    out.push_str(&format!("【{ch}】"));
+                    out.push_str(&format!("[{ch}]"));
                 } else {
                     out.push_str(ch);
                 }

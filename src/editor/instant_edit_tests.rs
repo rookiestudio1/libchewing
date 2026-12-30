@@ -47,13 +47,13 @@ fn ctrl_left_moves_one_character() {
     let mut ed = city();
     let before = preedit(&ed);
     for want in [
-        "哪個城市造【成】",
-        "哪個城市【造】成",
-        "哪個城【市】造成",
-        "哪個【城】市造成",
-        "哪【個】城市造成",
-        "【哪】個城市造成",
-        "【哪】個城市造成",
+        "哪個城市造[成]",
+        "哪個城市[造]成",
+        "哪個城[市]造成",
+        "哪個[城]市造成",
+        "哪[個]城市造成",
+        "[哪]個城市造成",
+        "[哪]個城市造成",
     ] {
         assert_eq!(EditorKeyBehavior::Absorb, ctrl(&mut ed, SYM_LEFT, 1));
         let shown = view(&ed);
@@ -85,7 +85,7 @@ fn ctrl_right_moves_back_and_leaves() {
     assert_eq!(before, view(&ed), "不在修改中時沒有作用");
     ctrl(&mut ed, SYM_LEFT, 2);
     ctrl(&mut ed, SYM_RIGHT, 1);
-    assert_eq!("哪個城市造【成】", sentence(&ed));
+    assert_eq!("哪個城市造[成]", sentence(&ed));
     assert_eq!(EditorKeyBehavior::Absorb, ctrl(&mut ed, SYM_RIGHT, 1));
     assert_eq!(before, view(&ed));
 }
@@ -107,7 +107,7 @@ fn typing_leaves_editing_first() {
     let mut ed = city();
     ctrl(&mut ed, SYM_LEFT, 4);
     type_keys(&mut ed, "s8");
-    assert!(!sentence(&ed).contains('【'));
+    assert!(!sentence(&ed).contains('['));
     assert!(preedit(&ed).ends_with("ㄔㄥˊ ㄋㄚ"), "{}", preedit(&ed));
 }
 
@@ -127,7 +127,7 @@ fn modifier_keys_keep_editing() {
         press(&mut ed, key);
         assert_eq!(before, view(&ed));
     }
-    assert!(before.items[0].contains('【'));
+    assert!(before.items[0].contains('['));
 }
 
 #[test]
@@ -135,14 +135,14 @@ fn unchanged_options_keep_editing() {
     let mut ed = city();
     ctrl(&mut ed, SYM_LEFT, 4);
     ed.set_editor_options(|_| {});
-    assert_eq!("哪個【城】市造成", sentence(&ed));
+    assert_eq!("哪個[城]市造成", sentence(&ed));
 }
 
 #[test]
 fn final_text_has_no_mark() {
     let mut ed = city();
     ctrl(&mut ed, SYM_LEFT, 4);
-    assert!(sentence(&ed).contains('【'));
+    assert!(sentence(&ed).contains('['));
     assert_eq!(Some("哪個城市造成".to_owned()), ed.instant_final_text());
     ed.commit().unwrap();
     assert_eq!("哪個城市造成", ed.display_commit());
@@ -155,7 +155,7 @@ fn skips_punctuation() {
     ed.shared.insert_grapheme("，");
     type_keys(&mut ed, "t/6g4");
     ctrl(&mut ed, SYM_LEFT, 3);
-    assert_eq!("哪【個】，城市", sentence(&ed));
+    assert_eq!("哪[個]，城市", sentence(&ed));
 }
 
 #[test]
@@ -188,7 +188,7 @@ fn confirmed_words_are_not_edited() {
     move_to(&mut ed, "哪個");
     press(&mut ed, SYM_RETURN);
     ctrl(&mut ed, SYM_LEFT, 10);
-    assert_eq!("【城】市造成", sentence(&ed));
+    assert_eq!("[城]市造成", sentence(&ed));
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn pending_syllable_can_be_edited() {
     type_keys(&mut ed, "s83ek4t/");
     ctrl(&mut ed, SYM_LEFT, 1);
     let shown = view(&ed);
-    assert!(shown.items[0].starts_with("哪個【"), "{:?}", shown.items);
+    assert!(shown.items[0].starts_with("哪個["), "{:?}", shown.items);
     assert!(shown.items[1..].contains(&"城".to_owned()));
     assert!(ed.entering_syllable());
 }
@@ -331,10 +331,10 @@ fn skips_english_words() {
     let mut ed = today();
     type_keys(&mut ed, "rup wu0 meetinge93fu6");
     for want in [
-        "今天meeting改【期】",
-        "今天meeting【改】期",
-        "今【天】meeting改期",
-        "【今】天meeting改期",
+        "今天meeting改[期]",
+        "今天meeting[改]期",
+        "今[天]meeting改期",
+        "[今]天meeting改期",
     ] {
         ctrl(&mut ed, SYM_LEFT, 1);
         assert_eq!(want, sentence(&ed));
@@ -410,7 +410,7 @@ fn random_edits_keep_text_consistent() {
                         if shown.highlighted > 0 {
                             // 前面的內容不變，後面接著選定的詞
                             let marked = marked.unwrap();
-                            let head = marked.split('【').next().unwrap();
+                            let head = marked.split('[').next().unwrap();
                             let want = shown.preedit[..shown.confirmed_len].to_owned()
                                 + head
                                 + highlighted.unwrap();
