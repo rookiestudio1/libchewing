@@ -88,6 +88,7 @@ impl SharedState {
             self.settle_syllable();
         }
         let last = pieces.len() - 1;
+        let last_span = pieces[last].0.clone();
         for (i, (span, text)) in pieces.into_iter().enumerate() {
             if !symbols[span.clone()].iter().any(Symbol::is_syllable) {
                 continue;
@@ -110,8 +111,23 @@ impl SharedState {
                 }
             }
         }
+        let locked = if last_span.start < range.end {
+            self.com.len()
+        } else {
+            last_span.start
+        };
         self.fix_text(range, &word);
+        self.instant.locked = self.instant.locked.max(locked);
+        // 最後的英文字可能還沒打完
+        self.restore_typed_keys();
         EditorKeyBehavior::Absorb
+    }
+    /// 刪除最後一個符號之前，讓它可以重新判斷。英文字變回按鍵，才能逐一刪除。
+    pub(super) fn unlock_last(&mut self) {
+        if self.com.len() <= self.instant.locked {
+            self.instant.locked = self.com.len() - 1;
+            self.restore_typed_keys();
+        }
     }
     /// 移到前一個可以修改的字。還沒開始修改時從最後一個字開始，沒有前一個時停在原處。
     fn edit_previous(&mut self) {

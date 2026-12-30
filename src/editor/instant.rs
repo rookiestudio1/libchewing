@@ -10,7 +10,7 @@ use bstr::ByteSlice;
 use super::{
     CharacterForm, ConversionEngineKind, EditorKeyBehavior, LanguageMode, SharedState, Transition,
     instant_edit::EditState,
-    instant_english::{Mixed, in_usual_case, is_letter},
+    instant_english::{Mixed, in_usual_case, is_english_word, is_letter},
     zhuyin_layout::KeyBehavior,
 };
 use crate::{
@@ -214,6 +214,8 @@ pub(crate) struct InstantState {
     computed_for: Option<Content>,
     /// 正在修改句子中間的詞。
     pub(super) edit: Option<EditState>,
+    /// 換過詞之後，組字區開頭有多長的內容不再重新判斷是中文還是英文。沒換過時為 0。
+    pub(super) locked: usize,
 }
 
 /// 決定候選的內容，沒有改變就不需要重新計算。
@@ -234,6 +236,10 @@ impl InstantState {
     /// 第一個未確認的位置。
     pub(crate) fn from(&self) -> usize {
         self.confirmed.last().map_or(0, |c| c.span.end)
+    }
+    /// 第一個仍要判斷是中文還是英文的位置。
+    pub(super) fn undecided_from(&self) -> usize {
+        self.from().max(self.locked)
     }
     /// 第一個候選是否含有英文。
     pub(super) fn shows_english(&self) -> bool {
@@ -305,6 +311,7 @@ impl SharedState {
                 self.rejoin_split_syllable();
             }
         } else if self.com.len() > self.instant.from() {
+            self.unlock_last();
             let last = self.com.symbol_at(self.com.len() - 1);
             self.com.remove_before_cursor();
             if let Some(syl) = last.and_then(|sym| sym.to_syllable())
@@ -313,6 +320,7 @@ impl SharedState {
                 self.syl.remove_last();
             }
         } else if let Some(last) = self.instant.confirmed.pop() {
+            self.instant.locked = self.instant.locked.min(last.span.start);
             if last.is_symbol {
                 self.com.remove_before_cursor();
             } else {
@@ -330,7 +338,7 @@ impl SharedState {
     /// 以空白鍵或聲調結束的音節是使用者自己結束的，不接回。
     fn rejoin_split_syllable(&mut self) {
         let len = self.com.len();
-        if len <= self.instant.from() || self.instant.breaks.contains(&len) {
+        if len <= self.instant.undecided_from() || self.instant.breaks.contains(&len) {
             return;
         }
         let Some(syl) = self.com.symbol_at(len - 1).and_then(|sym| sym.to_syllable()) else {
@@ -593,6 +601,7 @@ impl SharedState {
             return;
         }
         self.com.remove_front(sent);
+        self.instant.locked = self.instant.locked.saturating_sub(sent);
         let breaks = std::mem::take(&mut self.instant.breaks);
         self.instant.breaks = breaks
             .iter()
@@ -760,10 +769,12 @@ impl SharedState {
             let Some(text) = symbol.and_then(|sym| sym.to_char()) else {
                 break;
             };
+            // 換詞後留下的英文字與確認過的相同，復原時要變回按鍵
+            let is_word = from < self.instant.locked && is_english_word(&text);
             self.instant.confirmed.push(Confirmed {
                 span: from..from + 1,
-                text,
-                is_symbol: true,
+                text: if is_word { in_usual_case(&text) } else { text },
+                is_symbol: !is_word,
             });
         }
     }

@@ -180,6 +180,9 @@ fn ctrl(ed: &mut Editor, ksym: Keysym, n: usize) -> EditorKeyBehavior
 
 ### Task 3: 含英文的句子
 
+> 實作時改用 `InstantState.locked`（換詞後不再重新判斷中英文的長度）取代下述的 `edited` 與保留共同開頭，
+> 因為句中已有的英文字也會被重新切分。測試與預期結果不變。
+
 目前 `english_entry` 與 `apply` 會先移除全部未確認的符號再重建，選字會跟著消失，後面打的字也可能讓固定的詞被當成英文。
 
 **Files:**

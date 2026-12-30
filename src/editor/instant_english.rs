@@ -94,6 +94,30 @@ pub(super) struct Mixed {
     pub(super) breaks: BTreeSet<usize>,
 }
 
+impl Mixed {
+    /// 去掉前 `n` 個符號。
+    fn tail(&self, n: usize) -> Mixed {
+        Mixed {
+            words: self.words.clone(),
+            symbols: self.symbols[n..].to_vec(),
+            breaks: self
+                .breaks
+                .iter()
+                .filter_map(|at| at.checked_sub(n))
+                .collect(),
+        }
+    }
+    /// 在前面加上不需要判斷的內容。
+    fn with_head(self, head: &[Symbol], breaks: impl Iterator<Item = usize>) -> Mixed {
+        let shifted = self.breaks.iter().map(|at| at + head.len());
+        Mixed {
+            breaks: breaks.chain(shifted).collect(),
+            symbols: [head, &self.symbols].concat(),
+            words: self.words,
+        }
+    }
+}
+
 /// 含英文的候選。
 #[derive(Debug, Default)]
 pub(super) struct EnglishEntries {
@@ -154,6 +178,11 @@ pub(super) fn is_letter(symbol: &Symbol) -> bool {
     let text = symbol.to_char();
     text.and_then(|text| ascii_letters(&text))
         .is_some_and(|letters| letters.len() == 1)
+}
+
+/// 是否為兩個字母以上的英文字。
+pub(super) fn is_english_word(text: &str) -> bool {
+    ascii_letters(text).is_some_and(|letters| letters.len() > 1)
 }
 
 /// 符號中的英文字母，全形視為半形。含有其他文字時回傳 `None`。
@@ -243,8 +272,12 @@ impl SharedState {
         if !self.syl.supports_english() {
             return None;
         }
-        let confirmed = &self.instant.confirmed;
-        let last = confirmed.last().and_then(|it| it.text.chars().next_back());
+        let last = if from > self.instant.from() {
+            self.com.symbol_at(from - 1).and_then(|it| it.to_char())
+        } else {
+            self.instant.confirmed.last().map(|it| it.text.clone())
+        };
+        let last = last.and_then(|text| text.chars().next_back());
         let mut typed = Typed {
             after_english: last.is_some_and(|ch| ascii_letters(&ch.to_string()).is_some()),
             ..Typed::default()
@@ -424,7 +457,7 @@ impl SharedState {
     }
     /// 把未確認的英文字變回注音，讓它可以修改，並重新判斷是不是英文。
     pub(super) fn restore_typed_keys(&mut self) {
-        let from = self.instant.from();
+        let from = self.instant.undecided_from();
         let is_word = |symbol: &Symbol| {
             let text = symbol.to_char();
             text.and_then(|text| ascii_letters(&text))
@@ -454,12 +487,17 @@ impl SharedState {
         self.instant.breaks.retain(|at| *at < from);
         self.instant.breaks.extend(breaks);
         if let Some(typed) = self.typed(&full.symbols()[from..], from) {
-            self.apply(&self.mix(&typed, &[]));
+            self.apply_from(from, &self.mix(&typed, &[]));
         }
     }
     /// 以 `mixed` 取代未確認的內容，最後一個音節還沒打完時仍可繼續輸入。
     fn apply(&mut self, mixed: &Mixed) {
         let from = self.instant.from();
+        let start = self.instant.undecided_from();
+        self.apply_from(start, &mixed.tail(start - from));
+    }
+    /// 以 `mixed` 取代 `from` 之後的內容。
+    fn apply_from(&mut self, from: usize, mixed: &Mixed) {
         self.com.move_cursor_to_end();
         while self.com.len() > from {
             self.com.remove_before_cursor();
@@ -491,7 +529,11 @@ impl SharedState {
         chinese: Option<&Entry>,
     ) -> EnglishEntries {
         let mut found = EnglishEntries::default();
-        let Some(typed) = self.typed(&full.symbols()[from..], from) else {
+        let start = self.instant.undecided_from();
+        if start > full.len() {
+            return found;
+        }
+        let Some(typed) = self.typed(&full.symbols()[start..], start) else {
             return found;
         };
         if !typed.cells.iter().any(|it| matches!(it, Cell::Letter(_))) {
@@ -504,7 +546,7 @@ impl SharedState {
         let chinese: Vec<_> = pieces
             .iter()
             .filter_map(|(span, _)| {
-                let cell = |at: usize| starts.get(at.checked_sub(from)?).copied();
+                let cell = |at: usize| starts.get(at.checked_sub(start)?).copied();
                 Some(cell(span.start)?..cell(span.end)?)
             })
             .collect();
@@ -522,7 +564,7 @@ impl SharedState {
         );
         if let Some(first) = words.english.first() {
             found.sentence = self.english_entry(full, from, &typed, &words.english);
-            if first.start == 0 && first.end < len {
+            if start == from && first.start == 0 && first.end < len {
                 found.leading = Some(self.leading_entry(from, &typed, first));
             }
         }
@@ -566,9 +608,10 @@ impl SharedState {
         typed: &Typed,
         words: &[Range<usize>],
     ) -> Option<Entry> {
+        let start = self.instant.undecided_from();
         let mixed = self.mix(typed, words);
         let mut com = full.clone();
-        while com.len() > from {
+        while com.len() > start {
             com.remove(com.len() - 1);
         }
         for symbol in &mixed.symbols {
@@ -578,6 +621,8 @@ impl SharedState {
             }
             com.push(symbol.clone());
         }
+        let breaks = self.instant.breaks.range(from..start).map(|at| at - from);
+        let mixed = mixed.with_head(&full.symbols()[from..start], breaks);
         let pieces = self.convert_from(&com, from);
         (!pieces.is_empty()).then(|| Entry {
             text: pieces.iter().map(|(_, text)| &**text).collect(),

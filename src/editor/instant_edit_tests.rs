@@ -2,7 +2,9 @@
 
 use super::{
     Editor, EditorKeyBehavior,
+    english_tests::{SENTENCE, english_editor},
     instant_tests::{instant_editor, move_to, preedit, press, type_keys, view},
+    testing::Lcg,
 };
 use crate::input::{KeyboardEvent, keysym::*};
 
@@ -303,4 +305,139 @@ fn replacing_does_not_learn() {
     press(&mut ed, SYM_RETURN);
     type_keys(&mut ed, "s83ek4t/6g4yl4t/6");
     assert_eq!("哪個城市造成", sentence(&ed));
+}
+
+/// 「今天」排在同音的「金天」前面，可以混打英文的編輯器。
+fn today() -> Editor {
+    let words = [&SENTENCE[1..], &[("金天", "ㄐㄧㄣ ㄊㄧㄢ")]].concat();
+    english_editor(&words, &[("今天", "ㄐㄧㄣ ㄊㄧㄢ")])
+}
+
+#[test]
+fn edits_chinese_beside_english() {
+    let mut ed = today();
+    type_keys(&mut ed, "rup wu0 meetinge93fu6");
+    assert_eq!("今天meeting改期", sentence(&ed));
+    let before = preedit(&ed);
+    replace(&mut ed, 4, "金天");
+    assert_eq!("金天meeting改期", sentence(&ed));
+    assert_eq!(before, preedit(&ed));
+    assert_eq!(EditorKeyBehavior::Commit, press(&mut ed, SYM_RETURN));
+    assert_eq!("金天meeting改期", ed.display_commit());
+}
+
+#[test]
+fn skips_english_words() {
+    let mut ed = today();
+    type_keys(&mut ed, "rup wu0 meetinge93fu6");
+    for want in [
+        "今天meeting改【期】",
+        "今天meeting【改】期",
+        "今【天】meeting改期",
+        "【今】天meeting改期",
+    ] {
+        ctrl(&mut ed, SYM_LEFT, 1);
+        assert_eq!(want, sentence(&ed));
+    }
+}
+
+#[test]
+fn typing_english_after_replacing_keeps_the_word() {
+    let mut ed = today();
+    type_keys(&mut ed, "rup wu0 ");
+    replace(&mut ed, 2, "金天");
+    type_keys(&mut ed, "google");
+    assert_eq!("金天Google", sentence(&ed));
+    // 英文之後再打中文，前面選好的詞仍然不變
+    type_keys(&mut ed, "e93fu6");
+    assert_eq!("金天Google改期", sentence(&ed));
+}
+
+#[test]
+fn replaced_word_never_becomes_english() {
+    let mut ed = english_editor(&[("日子", "ㄖˋ ㄗ˙")], &[]);
+    type_keys(&mut ed, "by");
+    replace(&mut ed, 2, "日子");
+    type_keys(&mut ed, "e");
+    let text = sentence(&ed);
+    assert!(text.starts_with("日子"), "{text}");
+}
+
+/// 隨機操作時不可當機，送出的文字一定等於畫面上的文字。
+#[test]
+fn random_edits_keep_text_consistent() {
+    let mut rng = Lcg(1);
+    let mut edits = 0;
+    for round in 0..2000 {
+        let mut ed = today();
+        for _ in 0..30 {
+            let editing = |ed: &Editor| ed.shared.instant.edit.is_some();
+            match rng.below(16) {
+                0..=6 => {
+                    let words = ["rup ", "wu0 ", "e93", "fu6", "ji3", "google", " ", "j", "u"];
+                    type_keys(&mut ed, words[rng.below(words.len())]);
+                }
+                7..=10 => {
+                    ctrl(&mut ed, SYM_LEFT, 1 + rng.below(3));
+                }
+                11 => {
+                    ctrl(&mut ed, SYM_RIGHT, 1);
+                }
+                12 => {
+                    press(&mut ed, SYM_BACKSPACE);
+                }
+                13 => {
+                    press(&mut ed, [SYM_RIGHT, SYM_DOWN][rng.below(2)]);
+                }
+                _ => {
+                    let was_editing = editing(&ed);
+                    let marked = ed.shared.instant.edit.as_ref();
+                    let marked = marked.map(|it| it.entries[0].text.clone());
+                    let shown = view(&ed);
+                    let highlighted = shown.items.get(shown.highlighted);
+                    let want = shown.preedit[..shown.confirmed_len].to_owned()
+                        + highlighted.map_or("", |it| it);
+                    let behavior = press(&mut ed, SYM_RETURN);
+                    if was_editing {
+                        edits += 1;
+                        assert_eq!(EditorKeyBehavior::Absorb, behavior, "第 {round} 回合");
+                        assert_eq!(shown.preedit, preedit(&ed), "第 {round} 回合");
+                        if shown.highlighted > 0 {
+                            // 前面的內容不變，後面接著選定的詞
+                            let marked = marked.unwrap();
+                            let head = marked.split('【').next().unwrap();
+                            let want = shown.preedit[..shown.confirmed_len].to_owned()
+                                + head
+                                + highlighted.unwrap();
+                            let text = ed.instant_final_text().unwrap();
+                            assert!(text.starts_with(&want), "第 {round} 回合：{text} {want}");
+                        }
+                    } else if behavior == EditorKeyBehavior::Commit {
+                        assert_eq!(want, ed.display_commit(), "第 {round} 回合");
+                    }
+                }
+            }
+        }
+    }
+    assert!(edits > 1000, "{edits}");
+}
+
+#[test]
+fn leading_english_keeps_its_case_and_can_be_deleted() {
+    let words = [SENTENCE, &[("該期", "ㄍㄞ ㄑㄧˊ")]].concat();
+    let mut ed = english_editor(&words, &[]);
+    type_keys(&mut ed, "googlee9fu6");
+    let before = preedit(&ed);
+    ctrl(&mut ed, SYM_LEFT, 2);
+    let word = view(&ed).items[2].clone();
+    move_to(&mut ed, &word);
+    press(&mut ed, SYM_RETURN);
+    assert_eq!(before, preedit(&ed));
+    // 刪完後面的注音之後，英文字仍可逐一刪除
+    while preedit(&ed) != "Google" {
+        assert!(preedit(&ed).starts_with("Google"), "{}", preedit(&ed));
+        press(&mut ed, SYM_BACKSPACE);
+    }
+    press(&mut ed, SYM_BACKSPACE);
+    assert_ne!("", preedit(&ed));
 }
