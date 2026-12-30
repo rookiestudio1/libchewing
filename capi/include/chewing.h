@@ -1898,6 +1898,22 @@ int chewing_instant_cand_TotalPage(const struct ChewingContext *ctx);
 char *chewing_instant_final_String(const struct ChewingContext *ctx);
 
 /**
+ * 取得接在 `context` 之後可能的字詞，最多 `limit` 個，由可能性高到低以換行字元分隔。
+ *
+ * `context` 是已經送出的正體文字，以 UTF-8 編碼，只使用結尾連續的漢字。
+ * 結果只含漢字，`context` 無效或沒有結果時為空字串。這個函式不改變輸入狀態。
+ *
+ * 回傳的字串要用 [chewing_free][super::setup::chewing_free] 釋放。
+ *
+ * # Safety
+ *
+ * This function should be called with valid pointers.
+ */
+char *chewing_predict_next_String(const struct ChewingContext *ctx,
+                                  const char *context,
+                                  int limit);
+
+/**
  * Returns the number of keyboard layouts supported by the Chewing IM.
  *
  * # Safety

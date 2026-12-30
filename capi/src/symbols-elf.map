@@ -162,4 +162,5 @@ CHEWING_0.14 {
         chewing_instant_final_String;
         chewing_instant_preedit_String;
         chewing_instant_preedit_confirmedLen;
+        chewing_predict_next_String;
 } CHEWING_0.11;

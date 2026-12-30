@@ -278,6 +278,7 @@ pub mod instant {
     pub use super::io::chewing_instant_final_String;
     pub use super::io::chewing_instant_preedit_String;
     pub use super::io::chewing_instant_preedit_confirmedLen;
+    pub use super::io::chewing_predict_next_String;
 }
 
 /// Userphrase handling.

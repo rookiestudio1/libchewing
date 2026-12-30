@@ -109,6 +109,7 @@ EXPORTS
     chewing_get_defaultDictionaryNames;
     chewing_phone_to_bopomofo;
     chewing_Reset;
+    chewing_predict_next_String;
     chewing_set_addPhraseDirection;
     chewing_set_autoLearn;
     chewing_set_autoShiftCur;

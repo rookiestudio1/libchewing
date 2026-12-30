@@ -324,6 +324,22 @@ fn null_context_is_an_error() {
     }
 }
 
+/// 內建的小詞庫沒有語言模型，只確認參數的處理；預測的內容由核心的測試檢查。
+#[test]
+fn predict_next_accepts_any_argument() -> Result<(), Box<dyn Error>> {
+    let ime = Ime::new()?;
+    let predict = |ctx, context: *const c_char, limit| {
+        take(unsafe { chewing_predict_next_String(ctx, context, limit) })
+    };
+    assert_eq!("", predict(null_mut(), c"位元".as_ptr(), 5));
+    assert_eq!("", predict(ime.ctx, std::ptr::null(), 5));
+    assert_eq!("", predict(ime.ctx, c"\xff".as_ptr(), 5));
+    assert_eq!("", predict(ime.ctx, c"位元".as_ptr(), -1));
+    assert_eq!("", predict(ime.ctx, c"位元".as_ptr(), 0));
+    assert_eq!("", predict(ime.ctx, c"位元".as_ptr(), 5));
+    Ok(())
+}
+
 /// 前端依這兩個函式決定按鍵要不要交給應用程式。
 #[test]
 fn keys_reach_the_application_only_when_nothing_is_typed() -> Result<(), Box<dyn Error>> {

@@ -108,6 +108,7 @@ _chewing_new3
 _chewing_get_defaultDictionaryNames
 _chewing_phone_to_bopomofo
 _chewing_Reset
+_chewing_predict_next_String
 _chewing_set_addPhraseDirection
 _chewing_set_autoLearn
 _chewing_set_autoShiftCur

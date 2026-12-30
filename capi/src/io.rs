@@ -3253,6 +3253,35 @@ pub unsafe extern "C" fn chewing_instant_final_String(ctx: *const ChewingContext
     owned_cstr(ctx.editor.instant_final_text())
 }
 
+/// 取得接在 `context` 之後可能的字詞，最多 `limit` 個，由可能性高到低以換行字元分隔。
+///
+/// `context` 是已經送出的正體文字，以 UTF-8 編碼，只使用結尾連續的漢字。
+/// 結果只含漢字，`context` 無效或沒有結果時為空字串。這個函式不改變輸入狀態。
+///
+/// 回傳的字串要用 [chewing_free][super::setup::chewing_free] 釋放。
+///
+/// # Safety
+///
+/// This function should be called with valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chewing_predict_next_String(
+    ctx: *const ChewingContext,
+    context: *const c_char,
+    limit: c_int,
+) -> *mut c_char {
+    let ctx = as_ref_or_return!(ctx, owned_cstr(None));
+    let _logger_guard = init_scoped_logging(ctx.logger_fn, ctx.logger_data);
+
+    if context.is_null() {
+        return owned_cstr(None);
+    }
+    let Ok(context) = unsafe { CStr::from_ptr(context) }.to_str() else {
+        return owned_cstr(None);
+    };
+    let limit = usize::try_from(limit).unwrap_or_default();
+    owned_cstr(Some(ctx.editor.predict_next(context, limit).join("\n")))
+}
+
 /// Returns the number of keyboard layouts supported by the Chewing IM.
 ///
 /// # Safety

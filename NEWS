@@ -25,7 +25,8 @@ What's New in libchewing 0.14.0 (unreleased)
     been sent.
   - capi: new options `chewing.instant_candidates` and
     `chewing.candidates_per_row`, and new `chewing_instant_*` functions that
-    expose the content of the instant candidates mode.
+    expose the content of the instant candidates mode. New API
+    `chewing_predict_next_String` exposes `predict_next`.
 
 * Changes
   - BREAKING: dict: support for auto migration from the legacy
