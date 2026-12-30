@@ -521,7 +521,7 @@ fn english_inside_a_chinese_word_is_ignored() {
 }
 
 /// 這些英文字的按鍵剛好都是一個中文詞。
-const COMMON: &[(&str, &str)] = &[
+pub(super) const COMMON: &[(&str, &str)] = &[
     ("賊眼", "ㄗㄟˊ ㄧㄢˇ"),
     ("賊", "ㄗㄟˊ"),
     ("錯過", "ㄘㄨㄛˋ ㄍㄨㄛˋ"),

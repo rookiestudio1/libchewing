@@ -2,7 +2,7 @@
 
 use super::{
     Editor, EditorKeyBehavior,
-    english_tests::{SENTENCE, english_editor},
+    english_tests::{COMMON, SENTENCE, english_editor},
     instant_tests::{instant_editor, move_to, preedit, press, type_keys, view},
     testing::Lcg,
 };
@@ -374,7 +374,10 @@ fn random_edits_keep_text_consistent() {
             let editing = |ed: &Editor| ed.shared.instant.edit.is_some();
             match rng.below(16) {
                 0..=6 => {
-                    let words = ["rup ", "wu0 ", "e93", "fu6", "ji3", "google", " ", "j", "u"];
+                    let words = [
+                        "rup ", "wu0 ", "e93", "fu6", "ji3", "google", "google", " a", " you", " ",
+                        "j", "u",
+                    ];
                     type_keys(&mut ed, words[rng.below(words.len())]);
                 }
                 7..=10 => {
@@ -384,7 +387,9 @@ fn random_edits_keep_text_consistent() {
                     ctrl(&mut ed, SYM_RIGHT, 1);
                 }
                 12 => {
-                    press(&mut ed, SYM_BACKSPACE);
+                    for _ in 0..=rng.below(4) {
+                        press(&mut ed, SYM_BACKSPACE);
+                    }
                 }
                 13 => {
                     press(&mut ed, [SYM_RIGHT, SYM_DOWN][rng.below(2)]);
@@ -417,6 +422,8 @@ fn random_edits_keep_text_consistent() {
                     }
                 }
             }
+            let (locked, len) = (ed.shared.instant.locked, ed.shared.com.len());
+            assert!(locked <= len, "第 {round} 回合：{locked} > {len}");
         }
     }
     assert!(edits > 1000, "{edits}");
@@ -440,4 +447,30 @@ fn leading_english_keeps_its_case_and_can_be_deleted() {
     }
     press(&mut ed, SYM_BACKSPACE);
     assert_ne!("", preedit(&ed));
+}
+
+#[test]
+fn backspace_after_replacing_deletes_one_letter() {
+    let mut ed = today();
+    type_keys(&mut ed, "rup wu0 google a");
+    assert_eq!("今天Google a", sentence(&ed));
+    replace(&mut ed, 2, "金天");
+    assert_eq!("金天Google a", sentence(&ed));
+    press(&mut ed, SYM_BACKSPACE);
+    assert_eq!("金天Google", sentence(&ed));
+    press(&mut ed, SYM_BACKSPACE);
+    type_keys(&mut ed, "e");
+    assert_eq!("金天Google", sentence(&ed), "只刪掉最後一個字母");
+    replace(&mut ed, 2, "今天");
+    assert_eq!("今天Google", sentence(&ed));
+}
+
+#[test]
+fn trailing_english_stays_when_it_is_also_chinese() {
+    let words = [&SENTENCE[1..], COMMON, &[("金天", "ㄐㄧㄣ ㄊㄧㄢ")]].concat();
+    let mut ed = english_editor(&words, &[("今天", "ㄐㄧㄣ ㄊㄧㄢ")]);
+    type_keys(&mut ed, "rup wu0 how are you");
+    assert_eq!("今天how are you", sentence(&ed));
+    replace(&mut ed, 2, "金天");
+    assert_eq!("金天how are you", sentence(&ed));
 }

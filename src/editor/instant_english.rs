@@ -169,7 +169,7 @@ impl Typed {
     }
 }
 
-fn is_space(symbol: &Symbol) -> bool {
+pub(super) fn is_space(symbol: &Symbol) -> bool {
     matches!(symbol, Symbol::Grapheme(text) if text == " " || text == "　")
 }
 

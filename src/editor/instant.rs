@@ -330,6 +330,7 @@ impl SharedState {
         }
         let len = self.com.len();
         self.instant.breaks.retain(|at| *at <= len);
+        self.instant.locked = self.instant.locked.min(len);
         EditorKeyBehavior::Absorb
     }
     /// 把自動切開的前一個音節接回注音緩衝區，讓使用者改打後面的注音時能合成同一個音。

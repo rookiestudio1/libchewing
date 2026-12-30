@@ -9,6 +9,7 @@ use bstr::ByteSlice;
 use super::{
     EditorKeyBehavior, SharedState,
     instant::{Entry, Move},
+    instant_english::is_space,
 };
 use crate::{
     conversion::Symbol,
@@ -114,7 +115,7 @@ impl SharedState {
         let locked = if last_span.start < range.end {
             self.com.len()
         } else {
-            last_span.start
+            self.before_word_space(last_span.start)
         };
         self.fix_text(range, &word);
         self.instant.locked = self.instant.locked.max(locked);
@@ -125,9 +126,19 @@ impl SharedState {
     /// 刪除最後一個符號之前，讓它可以重新判斷。英文字變回按鍵，才能逐一刪除。
     pub(super) fn unlock_last(&mut self) {
         if self.com.len() <= self.instant.locked {
-            self.instant.locked = self.com.len() - 1;
+            self.instant.locked = self.before_word_space(self.com.len() - 1);
             self.restore_typed_keys();
         }
+    }
+    /// `at` 之前若是兩個英文字之間的空格，回傳空格的位置。
+    ///
+    /// 空格要與後面的字一起還原成按過空白鍵的位置，才能依前一個英文字判斷後面是不是英文。
+    fn before_word_space(&self, at: usize) -> usize {
+        let space = at.checked_sub(1).filter(|space| {
+            self.instant.breaks.contains(space)
+                && self.com.symbol_at(*space).as_ref().is_some_and(is_space)
+        });
+        space.unwrap_or(at)
     }
     /// 移到前一個可以修改的字。還沒開始修改時從最後一個字開始，沒有前一個時停在原處。
     fn edit_previous(&mut self) {
