@@ -54,6 +54,9 @@ mod english_split;
 #[cfg(test)]
 mod english_tests;
 mod instant;
+mod instant_edit;
+#[cfg(test)]
+mod instant_edit_tests;
 mod instant_english;
 #[cfg(test)]
 mod instant_tests;

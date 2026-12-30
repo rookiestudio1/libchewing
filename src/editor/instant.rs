@@ -9,6 +9,7 @@ use bstr::ByteSlice;
 
 use super::{
     CharacterForm, ConversionEngineKind, EditorKeyBehavior, LanguageMode, SharedState, Transition,
+    instant_edit::EditState,
     instant_english::{Mixed, in_usual_case, is_letter},
     zhuyin_layout::KeyBehavior,
 };
@@ -51,6 +52,8 @@ pub(super) fn next(shared: &mut SharedState, ev: KeyboardEvent) -> Option<Transi
     if is_empty {
         // 其他程式可能記住了新的字
         shared.chosen_words.reload_if_changed();
+    } else if let Some(behavior) = shared.press_edit_key(ev) {
+        return Some(Transition::Spin(behavior));
     }
     if chinese {
         shared.remember_key(ev);
@@ -209,6 +212,8 @@ pub(crate) struct InstantState {
     /// 按空白鍵的位置，也就是當時組字區的長度。英文字不會跨過這些位置。
     pub(super) breaks: BTreeSet<usize>,
     computed_for: Option<Content>,
+    /// 正在修改句子中間的詞。
+    pub(super) edit: Option<EditState>,
 }
 
 /// 決定候選的內容，沒有改變就不需要重新計算。
@@ -478,10 +483,14 @@ impl SharedState {
             _ => syl,
         }
     }
-    fn move_highlight(&mut self, mv: Move) -> EditorKeyBehavior {
-        self.instant.highlight = step(
-            self.instant.highlight,
-            self.instant.entries.len().saturating_sub(1),
+    pub(super) fn move_highlight(&mut self, mv: Move) -> EditorKeyBehavior {
+        let (highlight, entries) = match &mut self.instant.edit {
+            Some(edit) => (&mut edit.highlight, &edit.entries),
+            None => (&mut self.instant.highlight, &self.instant.entries),
+        };
+        *highlight = step(
+            *highlight,
+            entries.len().saturating_sub(1),
             self.options.candidates_per_page,
             self.options.candidates_per_row,
             mv,
@@ -645,13 +654,13 @@ impl SharedState {
         if !pending.is_empty() && (mixed.is_none() || !self.is_known_syllable(pending)) {
             push(&pending.to_string(), true);
         }
-        let entries: &[Entry] = if selecting {
-            &[]
-        } else {
-            &self.instant.entries
+        let (highlight, entries) = match &self.instant.edit {
+            Some(edit) => (edit.highlight, &edit.entries[..]),
+            None => (self.instant.highlight, &self.instant.entries[..]),
         };
+        let entries = if selecting { &[] } else { entries };
         let per_page = self.options.candidates_per_page.max(1);
-        let page = page_of(self.instant.highlight, per_page);
+        let page = page_of(highlight, per_page);
         let has_sentence = page == 0 && !entries.is_empty();
         let first = if page == 0 { 0 } else { page * per_page + 1 };
         let end = (page + 1) * per_page + 1;
@@ -668,7 +677,7 @@ impl SharedState {
         InstantView {
             preedit,
             confirmed_len,
-            highlighted: self.instant.highlight - first,
+            highlighted: highlight - first,
             items,
             has_sentence,
             page,
@@ -707,6 +716,7 @@ impl SharedState {
             self.instant.highlight = 0;
         }
         self.instant.entries = entries;
+        self.instant.edit = None;
         self.instant.computed_for = Some(content);
     }
     /// 原樣列出未確認的注音，音節之間不留空格。沒有任何注音時為 `None`。
@@ -818,7 +828,28 @@ impl SharedState {
             .map_while(Symbol::to_syllable)
             .take(SyllableVec::MAX_LEN)
             .collect();
-        let previous = self.last_confirmed_word();
+        for (len, text) in self.words_from(&syllables, self.last_confirmed_word()) {
+            let mut pieces = prefix.clone();
+            pieces.push((start..start + len, text));
+            let text: String = pieces.iter().map(|(_, text)| &**text).collect();
+            if seen.insert(text.clone()) {
+                entries.push(Entry {
+                    text,
+                    pieces,
+                    mixed: None,
+                    raw_zhuyin: false,
+                });
+            }
+        }
+        entries
+    }
+    /// 從第一個音節開始的詞與音節數，由長到短，可能有重複的文字。`previous` 為排序的前文。
+    pub(super) fn words_from(
+        &self,
+        syllables: &[Syllable],
+        previous: Vec<CompositeEntry>,
+    ) -> Vec<(usize, String)> {
+        let mut words = vec![];
         for len in (1..=syllables.len()).rev() {
             let rank = |found| {
                 let ctx = DecoderCtx {
@@ -832,26 +863,15 @@ impl SharedState {
                 .dict
                 .lookup(&syllables[..len], LookupStrategy::FuzzyPartialPrefix);
             for word in complete.into_iter().chain([found]).flat_map(rank) {
-                let Some(text) = self.string_table.get_text(word.wid) else {
-                    continue;
-                };
-                let mut pieces = prefix.clone();
-                pieces.push((start..start + len, text.to_string()));
-                let text: String = pieces.iter().map(|(_, text)| &**text).collect();
-                if seen.insert(text.clone()) {
-                    entries.push(Entry {
-                        text,
-                        pieces,
-                        mixed: None,
-                        raw_zhuyin: false,
-                    });
+                if let Some(text) = self.string_table.get_text(word.wid) {
+                    words.push((len, text.to_string()));
                 }
             }
         }
-        entries
+        words
     }
     /// 最後確認的詞，作為排序的前文。還沒有確認任何詞時是句首。
-    fn last_confirmed_word(&self) -> Vec<CompositeEntry> {
+    pub(super) fn last_confirmed_word(&self) -> Vec<CompositeEntry> {
         if self.instant.confirmed.is_empty() {
             return vec![CompositeEntry {
                 wid: WordId::BOS,
@@ -862,7 +882,13 @@ impl SharedState {
             .confirmed
             .last()
             .filter(|c| !c.is_symbol)
-            .and_then(|c| self.string_table.get_wid(&c.text))
+            .map(|c| self.as_context(&c.text))
+            .unwrap_or_default()
+    }
+    /// 以一個詞作為排序的前文，不在字串表中時沒有前文。
+    pub(super) fn as_context(&self, text: &str) -> Vec<CompositeEntry> {
+        self.string_table
+            .get_wid(text)
             .map(|wid| CompositeEntry {
                 wid,
                 hist_prob: f64::NEG_INFINITY,
