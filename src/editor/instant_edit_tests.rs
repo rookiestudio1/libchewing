@@ -199,3 +199,108 @@ fn pending_syllable_can_be_edited() {
     assert!(shown.items[1..].contains(&"城".to_owned()));
     assert!(ed.entering_syllable());
 }
+
+/// 把往前第 `n` 個字開始的詞換成 `word`。
+fn replace(ed: &mut Editor, n: usize, word: &str) {
+    ctrl(ed, SYM_LEFT, n);
+    move_to(ed, word);
+    assert_eq!(EditorKeyBehavior::Absorb, press(ed, SYM_RETURN));
+}
+
+#[test]
+fn replaces_city_with_program() {
+    let mut ed = city();
+    let before = preedit(&ed);
+    replace(&mut ed, 4, "程式");
+    let shown = view(&ed);
+    assert_eq!("哪個程式造成", shown.items[0]);
+    assert_eq!((0, 0), (shown.highlighted, shown.confirmed_len));
+    assert_eq!(before, shown.preedit);
+    assert_eq!(EditorKeyBehavior::Commit, press(&mut ed, SYM_RETURN));
+    assert_eq!("哪個程式造成", ed.display_commit());
+}
+
+#[test]
+fn enter_on_the_sentence_changes_nothing() {
+    let mut ed = city();
+    let before = view(&ed);
+    ctrl(&mut ed, SYM_LEFT, 4);
+    press(&mut ed, SYM_HOME);
+    assert_eq!(EditorKeyBehavior::Absorb, press(&mut ed, SYM_RETURN));
+    assert_eq!(before, view(&ed));
+}
+
+#[test]
+fn replaced_word_stays_while_typing() {
+    let mut ed = city();
+    replace(&mut ed, 4, "程式");
+    type_keys(&mut ed, "g4");
+    let text = sentence(&ed);
+    // 最後一個詞可能還沒打完，後面的字可以改變它
+    assert!(text.starts_with("哪個程式"), "{text}");
+    assert_eq!(7, text.chars().count());
+}
+
+#[test]
+fn replacing_from_inside_a_word_keeps_the_rest() {
+    let mut ed = city();
+    replace(&mut ed, 3, "是");
+    assert_eq!("哪個城是造成", sentence(&ed));
+}
+
+#[test]
+fn replaces_two_places() {
+    let mut ed = city();
+    replace(&mut ed, 4, "程式");
+    replace(&mut ed, 2, "造");
+    assert_eq!("哪個程式造成", sentence(&ed));
+    replace(&mut ed, 4, "城市");
+    assert_eq!("哪個城市造成", sentence(&ed));
+}
+
+#[test]
+fn other_words_do_not_change() {
+    let words = [CITY, &[("成事造", "ㄔㄥˊ ㄕˋ ㄗㄠˋ")]].concat();
+    let mut ed = instant_editor(&words, &[("城市", "ㄔㄥˊ ㄕˋ")]);
+    type_keys(&mut ed, "s83ek4t/6g4yl4t/6");
+    replace(&mut ed, 4, "程式");
+    assert!(sentence(&ed).starts_with("哪個程式"), "{}", sentence(&ed));
+}
+
+#[test]
+fn replacing_pending_syllable_finishes_it() {
+    let mut ed = instant_editor(CITY, &[]);
+    type_keys(&mut ed, "s83ek4t/");
+    replace(&mut ed, 1, "成");
+    assert_eq!("哪個成", sentence(&ed));
+    assert!(!ed.entering_syllable());
+}
+
+#[test]
+fn unused_pending_syllable_can_continue() {
+    let mut ed = instant_editor(CITY, &[("城市", "ㄔㄥˊ ㄕˋ")]);
+    type_keys(&mut ed, "s83ek4t/6g4yl4t/");
+    replace(&mut ed, 4, "程式");
+    assert!(ed.entering_syllable());
+    type_keys(&mut ed, "6");
+    assert!(sentence(&ed).starts_with("哪個程式"), "{}", sentence(&ed));
+    assert!(preedit(&ed).ends_with("ㄗㄠˋ ㄔㄥˊ"), "{}", preedit(&ed));
+}
+
+#[test]
+fn backspace_after_replacing() {
+    let mut ed = city();
+    replace(&mut ed, 4, "程式");
+    press(&mut ed, SYM_BACKSPACE);
+    assert!(preedit(&ed).ends_with("ㄗㄠˋ ㄔㄥ"), "{}", preedit(&ed));
+    assert!(sentence(&ed).starts_with("哪個程式"), "{}", sentence(&ed));
+}
+
+#[test]
+fn replacing_does_not_learn() {
+    let mut ed = city();
+    replace(&mut ed, 4, "程式");
+    press(&mut ed, SYM_RETURN);
+    type_keys(&mut ed, "s83ek4t/6g4yl4t/6");
+    assert_eq!("哪個城市造成", sentence(&ed));
+}

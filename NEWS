@@ -19,7 +19,8 @@ What's New in libchewing 0.14.0 (unreleased)
     with the standard arrangement, the keys are read as English words as well.
     New API `accepts_english_letters` tells frontends to pass Shift and a letter
     through. The word list is from SCOWL. Words that match the typed syllables
-    completely are listed before words that need more bopomofo.
+    completely are listed before words that need more bopomofo. Ctrl+Left and
+    Ctrl+Right move through the sentence to replace a word in the middle.
   - editor: new API `predict_next` lists words that may follow the text that has
     been sent.
   - capi: new options `chewing.instant_candidates` and

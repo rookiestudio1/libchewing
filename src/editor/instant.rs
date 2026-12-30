@@ -382,7 +382,7 @@ impl SharedState {
         }
         EditorKeyBehavior::Absorb
     }
-    fn fix_text(&mut self, span: Range<usize>, text: &str) {
+    pub(super) fn fix_text(&mut self, span: Range<usize>, text: &str) {
         let wid = self.string_table.intern(text);
         self.com.select(Selection {
             start: span.start,

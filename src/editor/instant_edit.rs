@@ -57,7 +57,8 @@ impl SharedState {
             SYM_PAGEDOWN => self.move_highlight(Move::PageDown),
             SYM_HOME => self.move_highlight(Move::Home),
             SYM_END => self.move_highlight(Move::End),
-            SYM_RETURN | SYM_ESC | SYM_BACKSPACE | SYM_TAB | SYM_DELETE => {
+            SYM_RETURN => self.replace_word(),
+            SYM_ESC | SYM_BACKSPACE | SYM_TAB | SYM_DELETE => {
                 self.instant.edit = None;
                 EditorKeyBehavior::Absorb
             }
@@ -67,6 +68,50 @@ impl SharedState {
             }
         };
         Some(behavior)
+    }
+    /// 換成反白的詞並結束修改。反白在整句時不改變內容。
+    ///
+    /// 其他詞也固定成畫面上的字，才不會跟著改變。最後一個詞可能還沒打完，所以不固定。
+    pub(super) fn replace_word(&mut self) -> EditorKeyBehavior {
+        let chosen = self.instant.edit.take().and_then(|mut edit| {
+            (edit.highlight > 0).then(|| edit.entries.swap_remove(edit.highlight).pieces)
+        });
+        let chosen = chosen.and_then(|pieces| pieces.into_iter().next());
+        let (Some((range, word)), Some(sentence)) = (chosen, self.instant.sentence()) else {
+            return EditorKeyBehavior::Absorb;
+        };
+        let pieces = sentence.pieces.clone();
+        let symbols = self.shown_symbols();
+        // 讓組字區的位置與畫面上的整句一致
+        self.apply_mixed_sentence();
+        if range.end > self.com.len() {
+            self.settle_syllable();
+        }
+        let last = pieces.len() - 1;
+        for (i, (span, text)) in pieces.into_iter().enumerate() {
+            if !symbols[span.clone()].iter().any(Symbol::is_syllable) {
+                continue;
+            }
+            if span.end <= range.start || range.end <= span.start {
+                if i != last {
+                    self.fix_text(span, &text);
+                }
+                continue;
+            }
+            // 只換掉這個詞的一部分，剩下的字維持原樣
+            let chars: Vec<_> = text.as_bytes().graphemes().collect();
+            if chars.len() != span.len() {
+                continue;
+            }
+            for (at, ch) in span.zip(chars) {
+                // 還沒打完的音節不在組字區，無法固定
+                if !range.contains(&at) && at < self.com.len() {
+                    self.fix_text(at..at + 1, ch);
+                }
+            }
+        }
+        self.fix_text(range, &word);
+        EditorKeyBehavior::Absorb
     }
     /// 移到前一個可以修改的字。還沒開始修改時從最後一個字開始，沒有前一個時停在原處。
     fn edit_previous(&mut self) {

@@ -140,7 +140,7 @@ fn ctrl(ed: &mut Editor, ksym: Keysym, n: usize) -> EditorKeyBehavior
   - `replaces_city_with_program`：`city()`，4 次 Ctrl+←，`move_to("程式")`，Enter 回傳 `Absorb`；
     `items[0]` 為 `哪個程式造成`，`highlighted` 為 0，`confirmed_len` 為 0，`preedit` 不變。再按 Enter 回傳 `Commit`，`display_commit()` 為 `哪個程式造成`。
   - `enter_on_the_sentence_changes_nothing`：修改中按 Home 再按 Enter，`view` 等於修改前的 `view`。
-  - `replaced_word_stays_while_typing`：換成 `程式` 後輸入 `g4`，`items[0]` 以 `哪個程式造成` 開頭且共 7 個字。
+  - `replaced_word_stays_while_typing`：換成 `程式` 後輸入 `g4`，`items[0]` 以 `哪個程式` 開頭且共 7 個字。
   - `replacing_from_inside_a_word_keeps_the_rest`：在 `【市】`（3 次 ←）選 `是`，得 `哪個城是造成`。
   - `replaces_two_places`：先換 `程式`，再把 `個` 之前的 `哪個` 保持不動，於 `【造】`（2 次 ←）選 `造`，得 `哪個程式造成`；
     接著把 `【程】`（4 次 ←）換成 `城市`，得 `哪個城市造成`。
